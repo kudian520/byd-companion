@@ -15,10 +15,12 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -50,6 +52,7 @@ import org.json.JSONObject
 import java.util.Calendar
 import java.util.Date
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 比亚迪用车助手 · 正式版：充电明细 / 历史行程 / 车辆（车况+云控）/ 设置，横竖屏自适应。 */
 class MainActivity : Activity() {
@@ -60,6 +63,7 @@ class MainActivity : Activity() {
         private const val TAB_STATUS = 2
         private const val TAB_SETTINGS = 3
         private const val CTRL_COOLDOWN_MS = 6000L
+        private var coldStartUpdateChecked = false
 
         private val BG = Color.rgb(242, 242, 247)
         private val CARD = Color.WHITE
@@ -215,6 +219,14 @@ class MainActivity : Activity() {
     private val netTasks = LinkedHashMap<Int, String>()
     private var netSeq = 0
     private var qrNetId = 0
+    private var updateState = "idle"
+    private var updateRelease: AppUpdater.Release? = null
+    private var updateError = ""
+    private var updateCur = 0L
+    private var updateTotal = 0L
+    private val updateCanceled = AtomicBoolean(false)
+    private var updateQuietChecked = false
+    private var updateNetId = 0
 
     private var lastQr: Bitmap? = null
     private var qrMsg = ""
@@ -293,12 +305,16 @@ class MainActivity : Activity() {
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         setContentView(root)
         render()
-        if (savedInstanceState == null) handler.post {
-            maybePromptPermissions()
-            maybePromptAuth()
-            readBrief(silent = true)
-            ChargeAutoSync.syncOnLaunch()
-            syncCarTrips(false)
+        if (savedInstanceState == null) {
+            updateQuietChecked = true
+            scheduleColdStartUpdateCheck()
+            handler.post {
+                maybePromptPermissions()
+                maybePromptAuth()
+                readBrief(silent = true)
+                ChargeAutoSync.syncOnLaunch()
+                syncCarTrips(false)
+            }
         }
     }
 
@@ -1968,6 +1984,10 @@ class MainActivity : Activity() {
     // ────────────────────────── ⑤ 设置 ──────────────────────────
 
     private fun renderSettings() {
+        if (!updateQuietChecked) {
+            updateQuietChecked = true
+            checkAppUpdate(true)
+        }
         val autoOn = ChargeEngine.autoEnabled()
 
         val pc = card()
@@ -2226,19 +2246,29 @@ class MainActivity : Activity() {
         about.addView(icon)
         about.addView(aboutCol, lpWeight(1f))
         c5.addView(about)
-        listOf("版本号" to "v$verName", "版本代码" to verCode.toString(), "应用包名" to packageName)
-            .forEach { (k, v) ->
-                val lr = row().apply { setPadding(0, 8.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
-                lr.addView(label(k, 12.5f, SUB), lpWeight(1f).apply { rightMargin = 10.dp })
-                lr.addView(label(v, 12.5f, TEXT, bold = true).apply { gravity = Gravity.END }, lpWrap())
-                c5.addView(lr)
-            }
+        listOf(
+            "版本号" to "v$verName",
+            "版本代码" to verCode.toString(),
+            "应用包名" to packageName,
+            "作者" to "酷点"
+        ).forEach { (k, v) ->
+            val lr = row().apply { setPadding(0, 8.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+            lr.addView(label(k, 12.5f, SUB), lpWeight(1f).apply { rightMargin = 10.dp })
+            lr.addView(label(v, 12.5f, TEXT, bold = true).apply { gravity = Gravity.END }, lpWrap())
+            c5.addView(lr)
+        }
+        c5.addView(label("仓库地址", 12.5f, SUB).apply { setPadding(0, 8.dp, 0, 0) })
+        c5.addView(label(AppUpdater.REPO_URL, 11.5f, ACCENT).apply {
+            setPadding(0, 3.dp, 0, 0)
+            setOnClickListener { openRepoUrl() }
+        })
         c5.addView(label(
             "自动记录每次充电的起止电量、时长与度数，查看实时车况与历史行程，并支持坚果云备份与同步。\n\n" +
                 "充电起止电量优先取官方充电通知；实时车况、远程控制与充电状态均走比亚迪云端扫码授权。\n\n" +
                 "非比亚迪官方应用，仅供个人车辆数据记录使用。",
             12f, SUB
         ).apply { setPadding(0, 12.dp, 0, 2.dp) })
+        buildUpdateSection(c5)
         page.addView(c5)
     }
 
@@ -2252,6 +2282,265 @@ class MainActivity : Activity() {
             pi?.versionCode?.toLong() ?: 0L
         }
         return name to code
+    }
+
+    // ────────────────────────── 关于页 · 在线更新 ──────────────────────────
+
+    private fun fmtSize(bytes: Long): String = when {
+        bytes <= 0 -> "--"
+        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+        else -> String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
+    private fun buildUpdateSection(c: LinearLayout) {
+        val head = row().apply { setPadding(0, 14.dp, 0, 0) }
+        head.addView(label("在线更新", 13.5f, TEXT, bold = true), lpWeight(1f))
+        val notice = updateRelease != null && updateState != "latest"
+        if (notice) {
+            head.addView(View(this).apply {
+                background = round(RED, 4f)
+            }, LinearLayout.LayoutParams(8.dp, 8.dp).apply { leftMargin = 6.dp })
+        }
+        c.addView(head)
+
+        val (text, color, bold) = when (updateState) {
+            "checking" -> Triple("正在检查最新版本…", ACCENT, false)
+            "latest" -> Triple("当前已是最新版本", SUB, false)
+            "available" -> {
+                val r = updateRelease
+                Triple("发现新版本：${r?.version ?: ""}" +
+                    (if (r != null && r.size > 0) "（${fmtSize(r.size)}）" else ""), ACCENT, true)
+            }
+            "downloading" -> {
+                val r = updateRelease
+                val pct = if (updateTotal > 0) (updateCur * 100 / updateTotal).toInt().coerceAtMost(100) else 0
+                Triple("正在下载 ${r?.assetName ?: "安装包"}… $pct%" +
+                    "（${fmtSize(updateCur)} / ${fmtSize(updateTotal)}）", ACCENT, false)
+            }
+            "error" -> Triple("更新失败：$updateError", RED, false)
+            "downloaded" -> Triple("安装包已下载，请在系统安装界面确认完成更新", GREEN, false)
+            "waiting_install" -> Triple("需先允许安装未知应用：系统设置 → 应用 → 比亚迪用车助手", WARN, false)
+            else -> Triple("可检查云端是否有新版本", SUB, false)
+        }
+        c.addView(label(text, 12f, color, bold = bold).apply { setPadding(0, 6.dp, 0, 0) })
+
+        if (updateState == "available") {
+            val body = updateRelease?.body?.trim().orEmpty()
+            val scroll = ScrollView(this).apply {
+                background = round(SOFT, 10f)
+                addView(label(body.ifEmpty { "（无更新说明）" }, 11.5f, SUB)
+                    .apply { setPadding(10.dp, 8.dp, 10.dp, 8.dp) })
+            }
+            c.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 120.dp).apply { topMargin = 8.dp })
+        }
+        if (updateState == "downloading") {
+            c.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                if (updateTotal > 0) progress = (updateCur * 100 / updateTotal).toInt().coerceAtMost(100)
+                else isIndeterminate = true
+                if (Build.VERSION.SDK_INT >= 21) indeterminateTintList =
+                    android.content.res.ColorStateList.valueOf(ACCENT)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 6.dp).apply { topMargin = 8.dp })
+        }
+
+        val buttons = row().apply { setPadding(0, 10.dp, 0, 0) }
+        val primary: Pair<String, () -> Unit>
+        val secondary: Pair<String, () -> Unit>?
+        when (updateState) {
+            "downloading" -> {
+                primary = "取消下载" to ::cancelAppUpdateDownload
+                secondary = null
+            }
+            "available" -> {
+                primary = "下载并安装" to ::downloadAppUpdate
+                secondary = "忽略此版本" to ::ignoreAppUpdate
+            }
+            "error" -> {
+                primary = "重试" to ::downloadAppUpdate
+                secondary = "检查更新" to { checkAppUpdate(false) }
+            }
+            "waiting_install" -> {
+                primary = "去授权" to {
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= 26) startActivity(
+                            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                        )
+                    }.onFailure { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }
+                secondary = "重新安装" to ::downloadAppUpdate
+            }
+            "downloaded" -> {
+                primary = "重新安装" to ::downloadAppUpdate
+                secondary = "检查更新" to { checkAppUpdate(false) }
+            }
+            else -> {
+                primary = "检查更新" to { checkAppUpdate(false) }
+                secondary = null
+            }
+        }
+        buttons.addView(action(primary.first, true, true, { primary.second() }),
+            lpWeight(1f).apply { rightMargin = if (secondary == null) 0.dp else 8.dp })
+        if (secondary != null) {
+            buttons.addView(action(secondary.first, false, true, { secondary.second() }), lpWeight(1f))
+        }
+        c.addView(buttons)
+    }
+
+    private fun checkAppUpdate(quiet: Boolean) {
+        if (updateState == "checking" || updateState == "downloading") return
+        updateState = "checking"
+        updateError = ""
+        if (!quiet) render()
+        val netId = beginNet("检查更新")
+        if (!quiet) updateNetId = netId
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val rel = withContext(Dispatchers.IO) { AppUpdater.check(this@MainActivity, quiet) }
+                updateRelease = rel
+                updateState = if (rel == null) "latest" else "available"
+                netToast(if (rel == null) "当前已是最新版本" else "发现新版本：${rel.version}", "", true, always = !quiet)
+            } catch (t: Throwable) {
+                if (quiet) {
+                    updateState = "idle"
+                } else {
+                    updateState = "error"
+                    updateError = t.message ?: t.javaClass.simpleName
+                    netToast("检查更新失败", updateError, false)
+                }
+            } finally {
+                endNet(netId)
+                if (updateNetId == netId) updateNetId = 0
+                render()
+            }
+        }
+    }
+
+    private fun downloadAppUpdate() {
+        val rel = updateRelease ?: return
+        if (updateState == "downloading") return
+        updateCanceled.set(false)
+        updateCur = 0L
+        updateTotal = rel.size
+        updateState = "downloading"
+        updateError = ""
+        render()
+        val netId = beginNet("下载更新包")
+        updateNetId = netId
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    AppUpdater.download(this@MainActivity, rel, { cur, total ->
+                        runOnUiThread {
+                            if (updateState != "downloading") return@runOnUiThread
+                            updateCur = cur
+                            updateTotal = total
+                            stepNet(netId, "下载更新包 ${fmtSize(cur)} / ${fmtSize(total)}")
+                            render()
+                        }
+                    }, updateCanceled)
+                }
+                val ok = AppUpdater.install(this@MainActivity, file)
+                if (ok) {
+                    AppUpdater.markIgnored(this@MainActivity, rel.tag)
+                    updateState = "downloaded"
+                    netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
+                } else {
+                    updateState = "waiting_install"
+                    netToast("请先允许安装未知应用", "系统设置 → 应用 → 比亚迪用车助手", false)
+                }
+            } catch (t: Throwable) {
+                if (updateCanceled.get()) {
+                    updateState = "available"
+                } else {
+                    updateState = "error"
+                    updateError = t.message ?: t.javaClass.simpleName
+                    netToast("更新包下载失败", updateError, false)
+                }
+            } finally {
+                endNet(netId)
+                if (updateNetId == netId) updateNetId = 0
+                render()
+            }
+        }
+    }
+
+    private fun cancelAppUpdateDownload() {
+        updateCanceled.set(true)
+    }
+
+    private fun ignoreAppUpdate() {
+        val rel = updateRelease ?: return
+        AppUpdater.markIgnored(this, rel.tag)
+        updateState = "latest"
+        Toast.makeText(this, "已忽略版本 ${rel.version}", Toast.LENGTH_SHORT).show()
+        render()
+    }
+
+    private fun openRepoUrl() {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.REPO_URL))) }
+            .onFailure { Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show() }
+    }
+
+    /** 冷启动延迟静默检查：整个进程仅一次，尊重忽略标记，失败静默不打扰。 */
+    private fun scheduleColdStartUpdateCheck() {
+        if (coldStartUpdateChecked) return
+        coldStartUpdateChecked = true
+        handler.postDelayed({ coldStartCheckUpdate() }, 2500L)
+    }
+
+    private fun coldStartCheckUpdate() {
+        if (updateState == "checking" || updateState == "downloading") return
+        CoroutineScope(Dispatchers.IO).launch {
+            val result = runCatching { AppUpdater.check(this@MainActivity, true) }
+            val rel = result.getOrNull()
+            if (rel == null && result.isFailure) {
+                updateQuietChecked = false
+                return@launch
+            }
+            withContext(Dispatchers.Main) {
+                if (isFinishing || isDestroyed ||
+                    updateState == "checking" || updateState == "downloading") return@withContext
+                if (rel == null) {
+                    updateState = "latest"
+                    if (tab == TAB_SETTINGS) render()
+                    return@withContext
+                }
+                updateRelease = rel
+                updateState = "available"
+                if (tab == TAB_SETTINGS) render()
+                showColdStartUpdateDialog(rel)
+            }
+        }
+    }
+
+    /** 冷启动发现新版本弹窗：取消只关弹窗，不写忽略标记，下次冷启动仍会提示。 */
+    private fun showColdStartUpdateDialog(rel: AppUpdater.Release) {
+        if (isFinishing || isDestroyed) return
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20.dp, 14.dp, 20.dp, 4.dp)
+        }
+        box.addView(label("发现新版本：${rel.version}", 16f, TEXT, bold = true))
+        val body = rel.body.trim().ifEmpty { "（无更新说明）" }
+        box.addView(ScrollView(this).apply {
+            addView(label(body, 12.5f, SUB).apply { setPadding(0, 10.dp, 0, 4.dp) })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, 180.dp).apply { topMargin = 6.dp })
+        val dlg = AlertDialog.Builder(this).setView(box).setCancelable(true).create()
+        val btns = row().apply { setPadding(0, 10.dp, 0, 0) }
+        btns.addView(action("取消", false, true, { dlg.dismiss() }),
+            lpWeight(1f).apply { rightMargin = 6.dp })
+        btns.addView(action("忽略此版本", false, true, {
+            dlg.dismiss()
+            updateRelease = rel
+            ignoreAppUpdate()
+        }), lpWeight(1f).apply { rightMargin = 6.dp })
+        btns.addView(action("下载并安装", true, true, {
+            dlg.dismiss()
+            updateRelease = rel
+            downloadAppUpdate()
+        }), lpWeight(1f))
+        box.addView(btns)
+        dlg.show()
     }
 
     // ────────────────────────── 数据与交互 ──────────────────────────
