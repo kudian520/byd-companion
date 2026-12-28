@@ -1,0 +1,2815 @@
+package com.bydcompanion.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.Dialog
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.text.method.ScrollingMovementMethod
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.WindowManager
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.bydcompanion.app.cloud.WatchApiError
+import com.bydcompanion.app.cloud.WatchChan
+import com.bydcompanion.app.cloud.WatchCloud
+import com.bydcompanion.app.cloud.WatchControl
+import com.bydcompanion.app.cloud.WatchQrService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.Date
+import java.util.TimeZone
+
+/** 比亚迪用车助手 · 正式版：充电明细 / 历史行程 / 车辆（车况+云控）/ 设置，横竖屏自适应。 */
+class MainActivity : Activity() {
+
+    companion object {
+        private const val TAB_RECORDS = 0
+        private const val TAB_TRIPS = 1
+        private const val TAB_STATUS = 2
+        private const val TAB_SETTINGS = 3
+        private const val CTRL_COOLDOWN_MS = 6000L
+
+        private val BG = Color.rgb(242, 242, 247)
+        private val CARD = Color.WHITE
+        private val TEXT = Color.rgb(28, 28, 30)
+        private val SUB = Color.rgb(134, 134, 139)
+        private val ACCENT = Color.rgb(0, 122, 255)
+        private val GREEN = Color.rgb(34, 158, 82)
+        private val WARN = Color.rgb(255, 149, 0)
+        private val RED = Color.rgb(255, 69, 58)
+        private val LINE = Color.rgb(236, 236, 241)
+        private val SEG_BG = Color.rgb(232, 232, 238)
+        private val SOFT = Color.rgb(246, 246, 249)
+        private val TINT = Color.rgb(238, 244, 252)
+        private val SHADOW = Color.argb(18, 20, 20, 35)
+
+        private val GROUPS = arrayOf("电量与充电", "里程与能耗", "胎压", "车门与车身", "动力与在线", "告警与油液")
+
+        /** 每组内优先展示的核心字段。 */
+        private val PRIORITY = listOf(
+            "elecPercent", "chargeState", "chargeGunConnectStatusRaw", "chargeGunConnectStatus",
+            "chargingPower", "smallUiSmartChargeTips", "chargeFaultStatus", "bookingChargeState",
+            "totalMileage", "hevMileage", "evEndurance", "enduranceMileage", "oilPercent",
+            "oilEndurance", "energyConsumption", "totalConsumption",
+            "leftFrontTirepressure", "rightFrontTirepressure", "leftRearTirepressure", "rightRearTirepressure",
+            "speed", "onlineStatus", "time"
+        )
+
+        /** 中文字段对照：key -> (分组, 中文名称)。 */
+        private val LABELS: Map<String, Pair<String, String>> = mapOf(
+            // 电量与充电
+            "elecPercent" to ("电量与充电" to "动力电池电量 SOC (%)"),
+            "chargeState" to ("电量与充电" to "充电状态"),
+            "chargeGunConnectStatus" to ("电量与充电" to "充电枪连接"),
+            "chargeGunConnectStatusRaw" to ("电量与充电" to "充电枪连接"),
+            "chargingPower" to ("电量与充电" to "充电功率 (kW)"),
+            "chargingState" to ("电量与充电" to "充电状态扩展"),
+            "chargingSystem" to ("电量与充电" to "充电系统状态"),
+            "connectState" to ("电量与充电" to "连接状态"),
+            "rate" to ("电量与充电" to "充电倍率/功率"),
+            "powerBattery" to ("电量与充电" to "动力电池状态"),
+            "powerBatteryConnection" to ("电量与充电" to "动力电池连接"),
+            "bookingChargeState" to ("电量与充电" to "预约充电"),
+            "bookingChargingHour" to ("电量与充电" to "预约充电 · 时"),
+            "bookingChargingMinute" to ("电量与充电" to "预约充电 · 分"),
+            "fullHour" to ("电量与充电" to "预计充满剩余 · 时"),
+            "fullMinute" to ("电量与充电" to "预计充满剩余 · 分"),
+            "remainingHours" to ("电量与充电" to "剩余充电 · 时"),
+            "remainingMinutes" to ("电量与充电" to "剩余充电 · 分"),
+            "chargeLeftText" to ("电量与充电" to "充电剩余提示"),
+            "chargeCostHour" to ("电量与充电" to "充电计费 · 时"),
+            "chargeCostMinute" to ("电量与充电" to "充电计费 · 分"),
+            "chargeFaultStatus" to ("电量与充电" to "充电故障状态"),
+            "smallUiSmartChargeTips" to ("电量与充电" to "智能充电提示"),
+            "planType" to ("电量与充电" to "充电计划类型"),
+            "batteryPrepare" to ("电量与充电" to "电池预热准备"),
+            "dripCharge" to ("电量与充电" to "涓流充电"),
+            "flashCharge" to ("电量与充电" to "快充状态"),
+            // 里程与能耗
+            "totalMileage" to ("里程与能耗" to "总里程 (km)"),
+            "hevMileage" to ("里程与能耗" to "混动里程 (km)"),
+            "evEndurance" to ("里程与能耗" to "纯电续航 (km)"),
+            "enduranceMileage" to ("里程与能耗" to "综合续航 (km)"),
+            "oilPercent" to ("里程与能耗" to "油箱油量 (%)"),
+            "oilEndurance" to ("里程与能耗" to "燃油续航 (km)"),
+            "energyConsumption" to ("里程与能耗" to "近期能耗"),
+            "totalConsumption" to ("里程与能耗" to "百公里综合能耗"),
+            "totalConsumptionEn" to ("里程与能耗" to "百公里能耗（英文）"),
+            "totalOil" to ("里程与能耗" to "累计耗油 (L)"),
+            "totalPower" to ("里程与能耗" to "累计耗电 (kWh)"),
+            // 胎压
+            "leftFrontTirepressure" to ("胎压" to "左前胎压 (kPa)"),
+            "leftFrontTireStatus" to ("胎压" to "左前胎压状态"),
+            "rightFrontTirepressure" to ("胎压" to "右前胎压 (kPa)"),
+            "rightFrontTireStatus" to ("胎压" to "右前胎压状态"),
+            "leftRearTirepressure" to ("胎压" to "左后胎压 (kPa)"),
+            "leftRearTireStatus" to ("胎压" to "左后胎压状态"),
+            "rightRearTirepressure" to ("胎压" to "右后胎压 (kPa)"),
+            "rightRearTireStatus" to ("胎压" to "右后胎压状态"),
+            "tirepressureSystem" to ("胎压" to "胎压监测系统"),
+            "rapidTireLeak" to ("胎压" to "快速漏气告警"),
+            // 车门与车身
+            "leftFrontDoor" to ("车门与车身" to "左前门"),
+            "rightFrontDoor" to ("车门与车身" to "右前门"),
+            "leftRearDoor" to ("车门与车身" to "左后门"),
+            "rightRearDoor" to ("车门与车身" to "右后门"),
+            "leftFrontDoorLock" to ("车门与车身" to "左前门锁"),
+            "rightFrontDoorLock" to ("车门与车身" to "右前门锁"),
+            "leftRearDoorLock" to ("车门与车身" to "左后门锁"),
+            "rightRearDoorLock" to ("车门与车身" to "右后门锁"),
+            "leftFrontWindow" to ("车门与车身" to "左前窗"),
+            "rightFrontWindow" to ("车门与车身" to "右前窗"),
+            "leftRearWindow" to ("车门与车身" to "左后窗"),
+            "rightRearWindow" to ("车门与车身" to "右后窗"),
+            "trunkLid" to ("车门与车身" to "后备箱盖"),
+            "skylight" to ("车门与车身" to "天窗"),
+            "streamingMediaMirror" to ("车门与车身" to "流媒体后视镜"),
+            // 动力与在线
+            "speed" to ("动力与在线" to "车速 (km/h)"),
+            "powerGear" to ("动力与在线" to "电源档位"),
+            "pwr" to ("动力与在线" to "动力模式档"),
+            "vehicleState" to ("动力与在线" to "车辆状态"),
+            "engineStatus" to ("动力与在线" to "发动机状态"),
+            "onlineStatus" to ("动力与在线" to "在线状态"),
+            "signalStrength" to ("动力与在线" to "信号强度"),
+            "time" to ("动力与在线" to "云端快照时间"),
+            "transmission" to ("动力与在线" to "变速箱"),
+            "transmissionColor" to ("动力与在线" to "变速箱颜色标识"),
+            "ect" to ("动力与在线" to "冷却液温度"),
+            "ectValue" to ("动力与在线" to "冷却液温度数值"),
+            "heatStatus" to ("动力与在线" to "加热状态"),
+            // 告警与油液（仅非零时展示）
+            "abs" to ("告警与油液" to "ABS 防抱死告警"),
+            "esp" to ("告警与油液" to "ESP 车身稳定告警"),
+            "eps" to ("告警与油液" to "EPS 转向助力告警"),
+            "srs" to ("告警与油液" to "SRS 气囊告警"),
+            "brakingSystem" to ("告警与油液" to "制动系统告警"),
+            "steeringSystem" to ("告警与油液" to "转向系统告警"),
+            "tirepressureSystem" to ("告警与油液" to "胎压系统告警"),
+            "engineOil" to ("告警与油液" to "发动机机油"),
+            "engineOilColor" to ("告警与油液" to "发动机机油颜色"),
+            "brakeFluid" to ("告警与油液" to "刹车油"),
+            "brakeFluidColor" to ("告警与油液" to "刹车油颜色"),
+            "bladeBatteryCoolant" to ("告警与油液" to "刀片电池冷却液"),
+            "bladeBatteryCoolantColor" to ("告警与油液" to "刀片电池冷却液颜色"),
+            "longLifeCoolant" to ("告警与油液" to "长效冷却液"),
+            "longLifeCoolantColor" to ("告警与油液" to "长效冷却液颜色"),
+            "motorCoolantPercent" to ("告警与油液" to "电机冷却液"),
+            "motorCoolantColor" to ("告警与油液" to "电机冷却液颜色"),
+            "diffOilPercent" to ("告警与油液" to "差速器油"),
+            "diffOilColor" to ("告警与油液" to "差速器油颜色"),
+            "genTransOilPercent" to ("告警与油液" to "发电/变速箱油"),
+            "genTransOilColor" to ("告警与油液" to "发电/变速箱油颜色"),
+            "rearTransOilPercent" to ("告警与油液" to "后变速箱油"),
+            "rearTransOilColor" to ("告警与油液" to "后变速箱油颜色"),
+            "shockOilPercent" to ("告警与油液" to "减震油"),
+            "shockOilColor" to ("告警与油液" to "减震油颜色"),
+            "oilPressureSystem" to ("告警与油液" to "油压系统"),
+            "okLight" to ("告警与油液" to "OK 指示灯"),
+            "svs" to ("告警与油液" to "服务告警 SVS"),
+            "epb" to ("告警与油液" to "电子驻车 EPB"),
+            "forehold" to ("告警与油液" to "前保持"),
+            "ins" to ("告警与油液" to "仪表告警"),
+            "powerSystem" to ("告警与油液" to "动力系统告警")
+        )
+    }
+
+    private var tab = TAB_RECORDS
+    private lateinit var page: LinearLayout
+    private lateinit var headerStatus: TextView
+    private lateinit var netBox: LinearLayout
+    private lateinit var netStatus: TextView
+    private lateinit var tabViews: Array<TextView>
+    private val netTasks = LinkedHashMap<Int, String>()
+    private var netSeq = 0
+    private var qrNetId = 0
+
+    private var lastQr: Bitmap? = null
+    private var qrMsg = ""
+    private var briefJson: JSONObject? = null
+    private var briefMsg = ""
+    private var briefLoading = false
+    private var ctrlMsg = ""
+    private var ctrlBusy: WatchControl.Cmd? = null
+    private var ctrlOverrideAt = 0L
+    private var ctrlOverride: JSONObject? = null
+    private var ctrlCooldownUntil = 0L
+    private var showDiag = false
+    private var diagText = ""
+    private var lastRestoreAt = 0L
+    private var capacityEdit: EditText? = null
+    private var searchKey = ""
+    private var tripRows: MutableList<CarTripStore.Trip> = ArrayList()
+    private var tripMsg = ""
+    private var tripFilter = 0 // 0 全部 / 1 0耗电0公里 / 2 有电耗 / 3 有里程
+    private var tripLoading = false
+    private var tripAutoTried = false
+    private var recordsBox: LinearLayout? = null
+    private var scrollView: ScrollView? = null
+    private var lastRenderedTab = -1
+    private var authPromptShown = false
+    private var authDialog: AlertDialog? = null
+    private var permDialog: AlertDialog? = null
+    private var permDialogContainer: LinearLayout? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val updateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) = refreshAll()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WatchCloud.attach(this)
+        WatchControl.attach(this)
+        CredentialManager.init(this)
+        JianguoyunConfig.init(this)
+        CarTripStore.init(this)
+        ChargeEngine.init(this)
+        ChargeAutoSync.init(this)
+        ChargeAutoSync.netListener = object : ChargeAutoSync.NetListener {
+            override fun begin(label: String): Int = beginNet(label)
+            override fun step(id: Int, label: String) = stepNet(id, label)
+            override fun end(id: Int) = endNet(id)
+            override fun result(title: String, body: String, ok: Boolean, manual: Boolean) =
+                netToast(title, body, ok, manual)
+        }
+        tripRows = CarTripStore.load()
+        if (briefJson == null) briefJson = ChargeStore.lastSnapshot()
+        val ov = ChargeStore.ctrlOverride()
+        ctrlOverrideAt = ov?.first ?: 0L
+        ctrlOverride = ov?.second
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+        }
+        root.addView(buildHeader())
+        root.addView(buildTabs())
+        page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16.dp, 14.dp, 16.dp, 28.dp)
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(page)
+        }
+        scrollView = scroll
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        setContentView(root)
+        render()
+        if (savedInstanceState == null) handler.post {
+            maybePromptPermissions()
+            maybePromptAuth()
+            readBrief(silent = true)
+            ChargeAutoSync.syncOnLaunch()
+            syncCarTrips(false)
+        }
+    }
+
+    override fun onDestroy() {
+        ChargeAutoSync.netListener = null
+        runCatching { authDialog?.dismiss() }
+        runCatching { permDialog?.dismiss() }
+        authDialog = null
+        permDialog = null
+        permDialogContainer = null
+        super.onDestroy()
+    }
+
+    /** 首次打开弹一次权限清单；已授权项显示绿色，返回 App 后自动刷新状态。 */
+    private fun maybePromptPermissions() {
+        if (CredentialManager.get("perm_guide_shown_v26", "0") == "1") return
+        CredentialManager.put("perm_guide_shown_v26", "1")
+        if (PermissionHub.allCoreGranted(this)) return
+        showPermissionDialog()
+    }
+
+    private fun permissionBadge(state: PermissionHub.State): Pair<String, Int> = when (state) {
+        PermissionHub.State.GRANTED -> "已授权" to GREEN
+        PermissionHub.State.MISSING -> "未授权" to RED
+    }
+
+    private fun launchPermission(item: PermissionHub.Item) {
+        if (item.key == "cloud") {
+            permDialog?.dismiss()
+            permDialog = null
+            permDialogContainer = null
+            authPromptShown = true
+        }
+        val msg = PermissionHub.launch(
+            this, item.key,
+            onQr = { startQr() },
+            onPostNotifications = {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
+                }
+            }
+        )
+        if (msg.isNotEmpty()) Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    /** 构建可交互的权限清单弹窗；点「去开启」不关闭弹窗，返回即可看到变绿。 */
+    private fun showPermissionDialog() {
+        if (isFinishing) return
+        if (permDialog?.isShowing == true) {
+            refreshPermissionDialog()
+            return
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20.dp, 16.dp, 20.dp, 8.dp)
+        }
+        wrap.addView(label("需要的权限与授权", 16f, TEXT, bold = true))
+        wrap.addView(label("逐项点去开启，返回后自动变为「已授权」", 12f, SUB)
+            .apply { setPadding(0, 4.dp, 0, 10.dp) })
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val maxH = (resources.displayMetrics.heightPixels * 0.56).toInt().coerceIn(180.dp, 520.dp)
+        wrap.addView(ScrollView(this).apply {
+            addView(container)
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, maxH)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, maxH))
+        permDialogContainer = container
+        refreshPermissionDialog()
+        permDialog = AlertDialog.Builder(this)
+            .setView(wrap)
+            .setPositiveButton("我知道了") { _, _ ->
+                permDialog = null
+                permDialogContainer = null
+            }
+            .setOnCancelListener {
+                permDialog = null
+                permDialogContainer = null
+            }
+            .show()
+    }
+
+    /** 刷新权限清单弹窗每一项的授权状态。 */
+    private fun refreshPermissionDialog() {
+        val c = permDialogContainer ?: return
+        c.removeAllViews()
+        PermissionHub.items(this).forEach { item ->
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = round(SOFT, 10f)
+                setPadding(12.dp, 9.dp, 12.dp, 9.dp)
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { bottomMargin = 8.dp }
+            }
+            val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            val badge = permissionBadge(item.state)
+            top.addView(label(item.title, 13.5f, TEXT, bold = true), lpWeight(1f).apply { rightMargin = 8.dp })
+            top.addView(label(badge.first, 12f, badge.second, bold = true), lpWrap())
+            box.addView(top)
+            box.addView(label(item.desc, 11.5f, SUB).apply { setPadding(0, 4.dp, 0, 0) })
+            val br = row().apply { setPadding(0, 6.dp, 0, 0); gravity = Gravity.END }
+            br.addView(action(
+                if (item.granted) "重新设置" else item.actionText,
+                !item.granted,
+                true
+            ) { launchPermission(item) })
+            box.addView(br)
+            c.addView(box)
+        }
+    }
+
+    /** 未授权或登录失效时，打开 App 即弹窗提示扫码；本次启动只弹一次。 */
+    private fun maybePromptAuth() {
+        if (permDialog?.isShowing == true) return
+        if (authPromptShown || isFinishing) return
+        val lost = WatchCloud.isLoginLost()
+        if (WatchCloud.hasSession() && !lost) return
+        authPromptShown = true
+        val msg = if (lost)
+            "云端登录已失效，暂时无法自动读取电量、充电状态与里程。请重新用「比亚迪官方 App」扫码并点确认；已保存的充电记录不会丢失。"
+        else
+            "尚未扫码授权，暂时无法自动读取里程等云端车况。\n\n" +
+                "点「立即扫码」并用「比亚迪官方 App」扫码确认，可补齐里程、功率等字段。\n\n" +
+                "不授权也能靠官方充电通知自动记账（起止时间、通知电量与时长，里程留空），以及手动增删改记录。"
+        authDialog = AlertDialog.Builder(this)
+            .setTitle(if (lost) "云端登录已失效 · 请重新扫码" else "需要扫码授权")
+            .setMessage(msg)
+            .setCancelable(false)
+            .setNegativeButton("稍后再说", null)
+            .setPositiveButton(if (lost) "重新扫码" else "立即扫码") { _, _ ->
+                authDialog = null
+                startQr()
+            }
+            .show()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        render()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        runCatching {
+            if (ChargeNotifyListener.isEnabled(this) &&
+                System.currentTimeMillis() - lastRestoreAt > 5000L
+            ) {
+                lastRestoreAt = System.currentTimeMillis()
+                PermissionHub.restoreNotifyListener(this) { ok ->
+                    runCatching {
+                        if (!isFinishing) {
+                            Toast.makeText(
+                                this,
+                                if (ok) "通知监听已恢复 ✓" else "系统仍未绑定监听，可在自检卡点「恢复监听」重试",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            render()
+                        }
+                    }
+                }
+            }
+        }
+        if (permDialog?.isShowing == true) refreshPermissionDialog()
+        runCatching { registerReceiver(updateReceiver, IntentFilter(ChargeEngine.ACTION_UPDATED)) }
+        render()
+    }
+
+    override fun onPause() {
+        runCatching { unregisterReceiver(updateReceiver) }
+        super.onPause()
+    }
+
+    // ────────────────────────── 顶部与 Tab ──────────────────────────
+
+    private fun buildHeader(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(CARD)
+        setPadding(20.dp, 18.dp, 20.dp, 16.dp)
+        addView(label("比亚迪用车助手", 22f, TEXT, bold = true))
+        headerStatus = label("", 11.5f, SUB)
+        headerStatus.setPadding(0, 4.dp, 0, 0)
+        addView(headerStatus)
+        netBox = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 10.dp, 0, 0)
+        }
+        netStatus = label("", 11.5f, ACCENT, bold = true)
+        netBox.addView(netStatus)
+        netBox.addView(ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            if (Build.VERSION.SDK_INT >= 21) indeterminateTintList =
+                android.content.res.ColorStateList.valueOf(ACCENT)
+            max = 100
+        }, LinearLayout.LayoutParams(MATCH_PARENT, 4.dp).apply { topMargin = 6.dp })
+        addView(netBox)
+    }
+
+    // ────────────────────────── 网络进度与结果通知 ──────────────────────────
+
+    private fun beginNet(label: String): Int = synchronized(netTasks) {
+        val id = ++netSeq
+        netTasks[id] = label
+        updateNetBar()
+        id
+    }
+
+    private fun stepNet(id: Int, label: String) = synchronized(netTasks) {
+        if (netTasks.containsKey(id)) {
+            netTasks[id] = label
+            updateNetBar()
+        }
+    }
+
+    private fun endNet(id: Int) = synchronized(netTasks) {
+        netTasks.remove(id)
+        if (id == qrNetId) qrNetId = 0
+        updateNetBar()
+    }
+
+    private fun updateNetBar() {
+        val labels = synchronized(netTasks) { netTasks.values.toList() }
+        netBox.post {
+            netBox.visibility = if (labels.isEmpty()) View.GONE else View.VISIBLE
+            if (labels.isNotEmpty()) {
+                netStatus.text = if (labels.size == 1) "正在${labels.last()}…"
+                else "正在执行 ${labels.size} 项网络任务：${labels.last()}…"
+            }
+        }
+    }
+
+    /** 网络任务结束后弹出应用内提示；手动操作必弹，后台自动任务仅失败时弹，避免开机连着刷屏。 */
+    private fun netToast(title: String, body: String, ok: Boolean, always: Boolean = true) {
+        if (!always && ok) return
+        val text = if (body.isBlank()) title else "$title：$body"
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    }
+
+    private fun buildTabs(): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+            setPadding(16.dp, 10.dp, 16.dp, 0)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = round(SEG_BG, 11f)
+            setPadding(3.dp, 3.dp, 3.dp, 3.dp)
+        }
+        val names = arrayOf("充电记录", "历史行程", "车辆", "设置")
+        tabViews = Array(names.size) { i ->
+            val tv = label(names[i], 12.5f, SUB, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, 9.dp, 0, 9.dp)
+                setOnClickListener {
+                    tab = i
+                    if (i == TAB_TRIPS && !tripAutoTried) syncCarTrips(false)
+                    render()
+                }
+            }
+            box.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            tv
+        }
+        wrap.addView(box)
+        return wrap
+    }
+
+    private fun render() {
+        updateHeader()
+        for (i in tabViews.indices) {
+            val on = i == tab
+            tabViews[i].background = if (on) round(CARD, 9f) else null
+            tabViews[i].setTextColor(if (on) TEXT else SUB)
+        }
+        if (lastRenderedTab != tab) {
+            scrollView?.scrollTo(0, 0)
+            lastRenderedTab = tab
+        }
+        page.removeAllViews()
+        when (tab) {
+            TAB_RECORDS -> renderRecords()
+            TAB_TRIPS -> renderTrips()
+            TAB_STATUS -> renderVehicle()
+            else -> renderSettings()
+        }
+    }
+
+    private fun updateHeader() {
+        val has = WatchCloud.hasSession()
+        val lost = WatchCloud.isLoginLost()
+        val auth = when {
+            lost -> "登录失效 · 请重新扫码"
+            has -> "云端已授权"
+            else -> "未授权"
+        }
+        val nls = if (ChargeNotifyListener.isEnabled(this)) "通知监听已开启" else "通知监听未开启"
+        val auto = if (ChargeEngine.autoEnabled()) "自动记录已开" else "自动记录已关"
+        headerStatus.text = "$auth   ·   $nls   ·   $auto"
+        headerStatus.setTextColor(if (lost) RED else SUB)
+    }
+
+    // ────────────────────────── ① 充电记录 ──────────────────────────
+
+    private fun renderRecords() {
+        val json = briefJson ?: ChargeStore.lastSnapshot()
+        val snap = ChargeStore.parseSnap(json ?: JSONObject())
+        val active = runCatching { ChargeStore.active() }.getOrNull()
+        val rows = runCatching { ChargeStore.list() }.getOrDefault(emptyList())
+        val sum = runCatching { ChargeStore.summary(rows) }
+            .getOrDefault(ChargeStore.Summary(0, 0.0, 0.0, 0.0, false))
+
+        val c = card()
+        val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val state = when {
+            !WatchCloud.hasSession() -> "待授权"
+            active != null || snap.chargeState == 1 -> "充电中"
+            else -> "未充电"
+        }
+        top.addView(label(if (state == "充电中") "● 充电中" else "○ $state", 13f,
+            if (state == "充电中") GREEN else SUB, bold = true), lpWeight(1f))
+        top.addView(ghost("刷新") { readBrief() }, lpWrap())
+        c.addView(top)
+
+        val hero = row().apply { gravity = Gravity.BOTTOM; setPadding(0, 12.dp, 0, 12.dp) }
+        hero.addView(label(if (snap.soc == null) "--" else "${snap.soc.toInt()}%", 44f, TEXT, bold = true), lpWrap())
+        val right = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            setPadding(12.dp, 0, 0, 5.dp)
+        }
+        right.addView(label("总里程 ${fmtKm(snap.totalOdo)} km", 12.5f, SUB))
+        right.addView(label("EV ${fmtKm(snap.evOdo)} km", 12.5f, SUB))
+        right.addView(label("HEV ${fmtKm(snap.hevOdo)} km", 12.5f, SUB))
+        hero.addView(right, lpWeight(1f))
+        c.addView(hero)
+        c.addView(divider())
+
+        val info = row()
+        info.addView(kvCol("充电功率",
+            if (snap.power == null) "--" else "${snap.power} kW", 15f), lpWeight(1f))
+        info.addView(kvCol("云端时间", cloudTimeText(json), 13f), lpWeight(1.2f))
+        c.addView(info)
+
+        val hint = when {
+            !WatchCloud.hasSession() -> "未扫码授权：充电通知仍自动记账（里程留空）；扫码可补齐云端车况"
+            WatchCloud.isLoginLost() -> "云端登录已失效，请到「车辆」重新扫码"
+            !ChargeEngine.autoEnabled() -> "自动记录已关闭，可在「设置」开启；手动增删改照常可用"
+            !ChargeNotifyListener.isEnabled(this) -> "开启通知使用权后自动记账；也可点「新增记录」手动补录"
+            snap.soc == null -> "点「刷新」读取实时电量、充电状态与里程"
+            else -> "通知监听已开启 · 官方充电提醒到达即自动记账"
+        }
+        val hintRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
+        hintRow.addView(label(hint, 11.5f, if (WatchCloud.isLoginLost()) RED else SUB), lpWeight(1f))
+        if (!WatchCloud.hasSession() || !ChargeNotifyListener.isEnabled(this) ||
+            WatchCloud.isLoginLost() || !ChargeEngine.autoEnabled()
+        ) {
+            val needQr = !WatchCloud.hasSession() || WatchCloud.isLoginLost()
+            hintRow.addView(ghost(if (needQr) "去扫码" else "去设置") {
+                if (needQr) startQr()
+                else {
+                    tab = TAB_SETTINGS
+                    render()
+                }
+            }, lpWrap().apply { leftMargin = 8.dp })
+        }
+        c.addView(hintRow)
+        page.addView(c)
+
+        // 汇总（全部记录）
+        val sc = card()
+        sc.addView(label("累计汇总", 12f, SUB, bold = true))
+        val sRow = row().apply { setPadding(0, 10.dp, 0, 0) }
+        sRow.addView(kvCol("累计次数", "${sum.count} 次", 15f), lpWeight(0.8f))
+        sRow.addView(kvCol("累计电量", String.format("%.1f 度", sum.totalKwh), 15f), lpWeight(1f))
+        sRow.addView(kvCol("累计费用", if (sum.totalFee > 0) money(sum.totalFee) else "—", 15f), lpWeight(1f))
+        sRow.addView(kvCol("累计时长", String.format("%.1f 小时", sum.totalMinutes / 60.0), 15f), lpWeight(1f))
+        sc.addView(sRow)
+        page.addView(sc)
+
+        // 查 + 增
+        val q = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(2.dp, 0, 2.dp, 10.dp) }
+        val search = EditText(this).apply {
+            setText(searchKey)
+            setHint("搜索场所 / 备注 / 日期 / 费用")
+            textSize = 13.5f
+            setTextColor(TEXT)
+            setHintTextColor(SUB)
+            setPadding(14.dp, 10.dp, 14.dp, 10.dp)
+            background = round(CARD, 10f)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    searchKey = s?.toString().orEmpty()
+                    renderRecordList()
+                }
+            })
+        }
+        q.addView(search, lpWeight(1f).apply { rightMargin = 8.dp })
+        q.addView(action("＋ 新增记录", true, true) {
+            showRecordEditor(null) { render() }
+        }, lpWrap())
+        page.addView(q)
+
+        recordsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(recordsBox)
+        renderRecordList()
+    }
+
+    private fun renderRecordList() {
+        val box = recordsBox ?: return
+        box.removeAllViews()
+        val rows = runCatching { ChargeStore.list(keyword = searchKey) }.getOrDefault(emptyList())
+        if (rows.isEmpty()) {
+            box.addView(card().apply {
+                addView(label(if (searchKey.isEmpty()) "暂无充电记录" else "没有匹配的记录", 15f, TEXT, bold = true))
+                addView(label(
+                    if (searchKey.isEmpty())
+                        "充电开始与结束时会自动记账；云端读不到的费用、场所等可点「编辑」或「+ 新增记录」手动补充。"
+                    else "换个关键词试试，或清空搜索框。",
+                    12f, SUB
+                ).apply { setPadding(0, 6.dp, 0, 0) })
+            })
+            return
+        }
+        for (r in rows) box.addView(buildRecordCard(r))
+    }
+
+    private fun buildRecordCard(r: ChargeStore.Row): View {
+        val rc = card()
+        val fDay = ChargeStore.fmt("MM月dd日 EEE")
+        val fFull = ChargeStore.fmt("MM-dd HH:mm")
+
+        // 头部：日期、状态、纯文字操作（不放场所，避免长地址挤压）
+        val h = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        h.addView(label(fDay.format(Date(r.startMs)), 14f, TEXT, bold = true), lpWeight(1f))
+        h.addView(label(if (r.isCharging) "充电中" else "已完成", 11.5f,
+            if (r.isCharging) GREEN else SUB, bold = true), lpWrap().apply { rightMargin = 8.dp })
+        h.addView(ghost("编辑") { showRecordEditor(r) { render() } }, lpWrap().apply { rightMargin = 2.dp })
+        h.addView(ghost("删除", RED) { confirmDelete(r) }, lpWrap())
+        rc.addView(h)
+
+        // 起止时间 + 自动结算时长
+        val tLine = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 7.dp, 0, 0) }
+        tLine.addView(label(
+            (if (r.startMs > 0) fFull.format(Date(r.startMs)) else "—") + "  →  " +
+                (r.endMs?.let { fFull.format(Date(it)) } ?: "进行中"),
+            12.5f, SUB
+        ), lpWeight(1f))
+        if (r.durationMin > 0) {
+            tLine.addView(label("用时 " + durationText(r.durationMin), 12f, ACCENT, bold = true))
+        }
+        rc.addView(tLine)
+
+        // 电量主视觉：起止 SOC / 增量 / 度数
+        val main = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
+        val socCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        socCol.addView(label(numTxt(r.startSoc, 0) + "% → " + numTxt(r.endSoc, 0) + "%", 26f, TEXT, bold = true))
+        r.socDelta?.let { d ->
+            if (d > 0) socCol.addView(label("+${String.format("%.0f", d)}%", 11.5f, GREEN, bold = true)
+                .apply { setPadding(0, 2.dp, 0, 0) })
+        }
+        val kwh = r.kwhValue()
+        val kwhCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+        kwhCol.addView(label("充电度数", 11f, SUB))
+        kwhCol.addView(label(
+            kwh?.let { (if (r.kwhEstimated) "约 " else "") + String.format("%.2f", it) + " 度" } ?: "—",
+            16.5f, ACCENT, bold = true
+        ).apply { setPadding(0, 2.dp, 0, 0) })
+        main.addView(socCol, lpWeight(1f))
+        main.addView(kwhCol, lpWrap().apply { leftMargin = 8.dp })
+        rc.addView(main)
+
+        // 充电场所：独立整行，长地址自动换行，不与其他元素挤在一起
+        val placeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(SOFT, 10f)
+            setPadding(12.dp, 10.dp, 12.dp, 11.dp)
+        }
+        placeBox.addView(label("充电场所", 11f, SUB, bold = true))
+        placeBox.addView(label(r.place.ifEmpty { "未填写" }, 14f,
+            if (r.place.isEmpty()) SUB else TEXT, bold = r.place.isNotEmpty())
+            .apply { setPadding(0, 4.dp, 0, 0) })
+        placeBox.layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = 12.dp }
+        rc.addView(placeBox)
+
+        rc.addView(divider().apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp)
+            .apply { topMargin = 12.dp; bottomMargin = 10.dp } })
+
+        // 充电时里程
+        rc.addView(label("充电时里程（km）", 11.5f, SUB, bold = true))
+        val m = row().apply { setPadding(0, 6.dp, 0, 0) }
+        m.addView(kvCol("总公里数", odoKm(r.startOdo), 13f), lpWeight(1f).apply { rightMargin = 8.dp })
+        m.addView(kvCol("EV公里数", odoKm(r.startEvOdo), 13f), lpWeight(1f).apply { rightMargin = 8.dp })
+        m.addView(kvCol("HEV公里数", odoKm(r.startHevOdo), 13f), lpWeight(1f))
+        rc.addView(m)
+
+        // 距上次充电期间行驶
+        rc.addView(label("距上次充电期间行驶（km）", 11.5f, ACCENT, bold = true)
+            .apply { setPadding(0, 12.dp, 0, 2.dp) })
+        val run = row()
+        run.addView(kvCol("总行驶", runKm(r.runTotal), 13.5f, ACCENT), lpWeight(1f).apply { rightMargin = 8.dp })
+        run.addView(kvCol("EV行驶", runKm(r.runEv), 13.5f, ACCENT), lpWeight(1f).apply { rightMargin = 8.dp })
+        run.addView(kvCol("HEV行驶", runKm(r.runHev), 13.5f, ACCENT), lpWeight(1f))
+        rc.addView(run)
+
+        rc.addView(divider().apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp)
+            .apply { topMargin = 12.dp; bottomMargin = 10.dp } })
+
+        // 费用
+        val fee = row()
+        fee.addView(kvCol("充电总费用", money(r.totalFee), 14f), lpWeight(1f).apply { rightMargin = 8.dp })
+        fee.addView(kvCol("电费", money(r.energyFee), 14f), lpWeight(1f).apply { rightMargin = 8.dp })
+        fee.addView(kvCol("服务费", money(r.serviceFee), 14f), lpWeight(1f))
+        rc.addView(fee)
+
+        if (r.note.isNotEmpty()) {
+            rc.addView(label("备注：${r.note}", 12f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
+        }
+        val empty = listOf(
+            r.startSoc, r.endSoc, r.startOdo, r.startEvOdo, r.startHevOdo,
+            r.totalFee, r.energyFee, r.serviceFee
+        ).count { it == null } + if (r.place.isEmpty()) 1 else 0
+        if (empty > 0) {
+            rc.addView(label("还有 $empty 项空缺 · 点「编辑」补充", 11f, SUB)
+                .apply { setPadding(0, 10.dp, 0, 0) })
+        }
+        return rc
+    }
+
+    private fun confirmDelete(r: ChargeStore.Row) {
+        AlertDialog.Builder(this)
+            .setTitle("删除充电记录")
+            .setMessage("删除 ${ChargeStore.fmt("yyyy-MM-dd HH:mm").format(Date(r.startMs))} 的记录？删除后不可恢复。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                ChargeStore.delete(r.id)
+                Toast.makeText(this, "已删除", Toast.LENGTH_SHORT).show()
+                render()
+            }.show()
+    }
+
+    /** 新增 / 编辑共用表单：自动填入的值可改，空缺的手动补；每个字段可选预设或手输。 */
+    private fun showRecordEditor(src: ChargeStore.Row?, onDone: () -> Unit) {
+        val r = src ?: ChargeStore.Row()
+        val fFull = ChargeStore.fmt("yyyy-MM-dd HH:mm")
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18.dp, 14.dp, 18.dp, 14.dp)
+        }
+        val scroll = ScrollView(this).apply { addView(form) }
+
+        fun section(title: String) {
+            form.addView(label(title, 13f, ACCENT, bold = true).apply { setPadding(0, 12.dp, 0, 4.dp) })
+        }
+        fun input(init: String?, hint: String, numeric: Boolean = false): EditText = EditText(this).apply {
+            setText(init.orEmpty())
+            setHint(hint)
+            textSize = 14f
+            setTextColor(TEXT)
+            setHintTextColor(Color.rgb(170, 170, 175))
+            setPadding(10.dp, 8.dp, 10.dp, 8.dp)
+            background = round(SOFT, 10f)
+            if (numeric) inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        fun withPreset(et: EditText, key: String, compact: Boolean = false): View {
+            val line = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            line.addView(et, lpWeight(1f))
+            line.addView(action(if (compact) "▾" else "预设", false, true) {
+                showPresetPicker(key, et)
+            }, lpWrap().apply { leftMargin = if (compact) 2.dp else 6.dp })
+            return line
+        }
+        fun field(
+            init: String?, hint: String, numeric: Boolean = false,
+            picker: Boolean = false, presetKey: String? = null
+        ): EditText {
+            form.addView(label(hint, 12f, SUB).apply { setPadding(0, 8.dp, 0, 4.dp) })
+            val et = input(init, "空着即为未填写", numeric)
+            when {
+                picker -> {
+                    val line = row().apply { gravity = Gravity.CENTER_VERTICAL }
+                    line.addView(et, lpWeight(1f))
+                    line.addView(action("选时间", false, true) { pickDateTime(et) },
+                        lpWrap().apply { leftMargin = 6.dp })
+                    form.addView(line)
+                }
+                presetKey != null -> form.addView(withPreset(et, presetKey))
+                else -> form.addView(et, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            return et
+        }
+
+        form.addView(label(if (src == null) "新增充电记录" else "编辑充电记录 #${r.id}", 16f, TEXT, bold = true))
+        form.addView(label(
+            "自动填入的值可改；云端没有的数据留空。每项可点「预设」选常用值，也可直接手动填写。",
+            11.5f, SUB
+        ).apply { setPadding(0, 4.dp, 0, 0) })
+
+        section("起止时间（北京时间）")
+        val etStart = field(if (r.startMs > 0) fFull.format(Date(r.startMs)) else "", "充电开始时间", picker = true)
+        val etEnd = field(r.endMs?.let { fFull.format(Date(it)) }, "充电结束时间（留空=充电中）", picker = true)
+        val durText = label("", 13f, ACCENT, bold = true)
+        fun refreshDuration() {
+            val s = parseBeijingTime(etStart.text.toString())
+            val e = parseBeijingTime(etEnd.text.toString())
+            durText.text = if (s != null && e != null && e > s)
+                "自动结算：" + durationText((e - s) / 60000.0)
+            else "填好起止时间后自动结算"
+        }
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = refreshDuration()
+        }
+        etStart.addTextChangedListener(watcher)
+        etEnd.addTextChangedListener(watcher)
+        refreshDuration()
+        val durRow = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 8.dp, 0, 0)
+        }
+        durRow.addView(label("充电时长", 12f, SUB), lpWeight(1f))
+        durRow.addView(durText, lpWrap())
+        form.addView(durRow)
+
+        section("电量与充电度数")
+        val etStartSoc = field(numTxt(r.startSoc, 0).takeIf { it != "—" }, "充电开始电量 (%)", true, presetKey = PresetManager.START_SOC)
+        val etEndSoc = field(numTxt(r.endSoc, 0).takeIf { it != "—" }, "结束时电量 (%)", true, presetKey = PresetManager.END_SOC)
+        val etKwh = field(numTxt(r.kwh, 2).takeIf { it != "—" }, "充电度数 (kWh，留空按电量差估算)", true, presetKey = PresetManager.KWH)
+
+        section("本次充电时里程（km）")
+        form.addView(label("填本次充电开始时的表显读数；与上一次充电相比的行驶里程自动算出。",
+            11f, SUB).apply { setPadding(0, 2.dp, 0, 4.dp) })
+        val etOdo = field(numTxt(r.startOdo, 1).takeIf { it != "—" }, "总公里数", true,
+            presetKey = PresetManager.TOTAL_ODO)
+        val etEv = field(numTxt(r.startEvOdo, 1).takeIf { it != "—" }, "EV公里数", true,
+            presetKey = PresetManager.EV_ODO)
+        val etHev = field(numTxt(r.startHevOdo, 1).takeIf { it != "—" }, "HEV公里数", true,
+            presetKey = PresetManager.HEV_ODO)
+        val runPreview = label("", 12.5f, ACCENT, bold = true)
+        fun refreshRun() {
+            val at = parseBeijingTime(etStart.text.toString()) ?: r.startMs
+            val prev = ChargeStore.prevOdometer(at, r.id)
+            fun diff(cur: EditText, old: Double?): String {
+                val c = numOf(cur.text)
+                return if (c != null && old != null && c >= old) "+${fmtKm(c - old)} km" else "—"
+            }
+            runPreview.text = if (prev.first == null && prev.second == null && prev.third == null)
+                "上次充电无里程读数，本次将作为后续基准"
+            else
+                "距上次充电行驶：总 ${diff(etOdo, prev.first)} · EV ${diff(etEv, prev.second)} · HEV ${diff(etHev, prev.third)}"
+        }
+        val runWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = refreshRun()
+        }
+        etStart.addTextChangedListener(runWatcher)
+        etOdo.addTextChangedListener(runWatcher)
+        etEv.addTextChangedListener(runWatcher)
+        etHev.addTextChangedListener(runWatcher)
+        refreshRun()
+        form.addView(runPreview.apply { setPadding(0, 8.dp, 0, 0) })
+
+        section("充电费用（元，留空表示未填写）")
+        val etFee = field(numTxt(r.totalFee, 2).takeIf { it != "—" }, "充电总费用", true, presetKey = PresetManager.TOTAL_FEE)
+        val etEnergyFee = field(numTxt(r.energyFee, 2).takeIf { it != "—" }, "电费", true, presetKey = PresetManager.ENERGY_FEE)
+        val etServiceFee = field(numTxt(r.serviceFee, 2).takeIf { it != "—" }, "服务费", true, presetKey = PresetManager.SERVICE_FEE)
+        form.addView(label("填了电费 + 服务费且总费用为空时，自动合计总费用。", 11f, SUB)
+            .apply { setPadding(0, 6.dp, 0, 0) })
+
+        section("充电场所与备注")
+        val etPlace = field(r.place, "充电场所（如：家充 / 特来电 XX 站）", presetKey = PresetManager.PLACE)
+        val etNote = field(r.note, "备注（可选）", presetKey = PresetManager.NOTE)
+
+        lateinit var dlg: AlertDialog
+        val btns = row().apply { setPadding(0, 14.dp, 0, 0) }
+        if (src != null) {
+            btns.addView(ghost("删除", RED) {
+                confirmDelete(r)
+                dlg.dismiss()
+            }, lpWrap().apply { rightMargin = 8.dp })
+        }
+        btns.addView(action("取消", false) { dlg.dismiss() }, lpWeight(1f).apply { rightMargin = 8.dp })
+        btns.addView(action("保存", true) {
+            val startMs = parseBeijingTime(etStart.text.toString()) ?: r.startMs
+            val endMs = parseBeijingTime(etEnd.text.toString())
+            if (endMs != null && endMs <= startMs) {
+                Toast.makeText(this, "结束时间需晚于开始时间", Toast.LENGTH_SHORT).show()
+                return@action
+            }
+            val energyFee = numOf(etEnergyFee.text)
+            val serviceFee = numOf(etServiceFee.text)
+            var totalFee = numOf(etFee.text)
+            if (totalFee == null && (energyFee != null || serviceFee != null)) {
+                totalFee = (energyFee ?: 0.0) + (serviceFee ?: 0.0)
+            }
+            val out = r.copy(
+                startMs = startMs,
+                endMs = endMs,
+                startSoc = numOf(etStartSoc.text),
+                endSoc = numOf(etEndSoc.text),
+                kwh = numOf(etKwh.text),
+                startOdo = numOf(etOdo.text),
+                startEvOdo = numOf(etEv.text),
+                startHevOdo = numOf(etHev.text),
+                totalFee = totalFee,
+                energyFee = energyFee,
+                serviceFee = serviceFee,
+                place = etPlace.text.toString().trim(),
+                note = etNote.text.toString().trim(),
+                status = if (endMs == null) "charging" else "complete",
+                srcStart = r.srcStart.ifEmpty { "手动" },
+                srcEnd = if (endMs != null) r.srcEnd.ifEmpty { "手动" } else r.srcEnd
+            )
+            ChargeStore.upsert(out)
+            Toast.makeText(this, if (src == null) "已新增记录" else "已保存修改", Toast.LENGTH_SHORT).show()
+            dlg.dismiss()
+            onDone()
+        }, lpWeight(1f))
+        form.addView(btns)
+
+        dlg = AlertDialog.Builder(this).setView(scroll).setCancelable(true).create().also { it.show() }
+    }
+
+    /** 点字段右侧「预设」：选已有预设、手动填写、临时新增预设或管理该字段预设。 */
+    private fun showPresetPicker(key: String, et: EditText) {
+        val name = PresetManager.FIELDS[key] ?: key
+        val items = PresetManager.list(key)
+        val opts = ArrayList<String>()
+        opts.add("手动填写")
+        opts.addAll(items)
+        opts.add("新增预设…")
+        opts.add("管理「$name」预设")
+        AlertDialog.Builder(this)
+            .setTitle("$name · 选预设或手填")
+            .setItems(opts.toTypedArray()) { _, i ->
+                when {
+                    i == 0 -> et.requestFocus()
+                    i <= items.size -> et.setText(items[i - 1])
+                    i == items.size + 1 -> promptAddPreset(key, et)
+                    else -> showPresetManager(key)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun promptAddPreset(key: String, et: EditText) {
+        val name = PresetManager.FIELDS[key] ?: key
+        val box = EditText(this).apply {
+            setText(et.text.toString())
+            setHint("输入预设值")
+            textSize = 14f
+            setTextColor(TEXT)
+            setHintTextColor(SUB)
+            setPadding(12.dp, 8.dp, 12.dp, 8.dp)
+            background = round(SOFT, 10f)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("新增「$name」预设")
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存并填入") { _, _ ->
+                val v = box.text.toString().trim()
+                if (v.isNotEmpty() && PresetManager.add(key, v)) {
+                    et.setText(v)
+                    Toast.makeText(this, "已添加预设：$v", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "预设为空、重复或超出上限", Toast.LENGTH_SHORT).show()
+                }
+            }.show()
+    }
+
+    /** 设置页入口：先选字段；从表单进入时直达该字段。 */
+    private fun showPresetManager(initialKey: String? = null) {
+        if (initialKey != null) {
+            showPresetManageFor(initialKey)
+            return
+        }
+        val keys = PresetManager.FIELDS.keys.toTypedArray()
+        val names = keys.map { PresetManager.FIELDS[it] ?: it }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择要管理的字段")
+            .setItems(names) { _, i -> showPresetManageFor(keys[i]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showPresetManageFor(key: String) {
+        val name = PresetManager.FIELDS[key] ?: key
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18.dp, 14.dp, 18.dp, 12.dp)
+        }
+        val scroll = ScrollView(this).apply { addView(form) }
+        fun redraw() {
+            form.removeAllViews()
+            form.addView(label("$name · 预设值", 15f, TEXT, bold = true))
+            form.addView(label("填记录时可选预设快速填入，也可随时手动输入。", 11.5f, SUB)
+                .apply { setPadding(0, 4.dp, 0, 8.dp) })
+            val items = PresetManager.list(key)
+            if (items.isEmpty()) {
+                form.addView(label("暂无预设", 13f, SUB).apply { setPadding(0, 6.dp, 0, 6.dp) })
+            }
+            for (v in items) {
+                val r = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 5.dp, 0, 5.dp) }
+                r.addView(label(v, 13.5f, TEXT).apply { setPadding(0, 0, 8.dp, 0) }, lpWeight(1f))
+                r.addView(ghost("删除", RED) {
+                    PresetManager.remove(key, v)
+                    redraw()
+                }, lpWrap())
+                form.addView(r)
+                form.addView(View(this).apply {
+                    setBackgroundColor(LINE)
+                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp)
+                })
+            }
+            val addRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 10.dp, 0, 0) }
+            val et = EditText(this).apply {
+                setHint("输入新的预设值")
+                textSize = 14f
+                setTextColor(TEXT)
+                setHintTextColor(SUB)
+                setPadding(10.dp, 8.dp, 10.dp, 8.dp)
+                background = round(SOFT, 10f)
+            }
+            addRow.addView(et, lpWeight(1f).apply { rightMargin = 8.dp })
+            addRow.addView(action("添加", true, true) {
+                val v = et.text.toString().trim()
+                if (v.isNotEmpty() && PresetManager.add(key, v)) redraw()
+                else Toast.makeText(this, "预设为空、重复或超出上限", Toast.LENGTH_SHORT).show()
+            }, lpWrap())
+            form.addView(addRow)
+        }
+        redraw()
+        AlertDialog.Builder(this).setTitle("管理预设")
+            .setView(scroll)
+            .setPositiveButton("完成", null)
+            .show()
+    }
+
+    private fun pickDateTime(et: EditText) {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"))
+        runCatching {
+            ChargeStore.fmt("yyyy-MM-dd HH:mm").parse(et.text.toString().trim())?.let { cal.time = it }
+        }
+        DatePickerDialog(this, { _, y, m, d ->
+            TimePickerDialog(this, { _, h, mi ->
+                et.setText(String.format("%04d-%02d-%02d %02d:%02d", y, m + 1, d, h, mi))
+            }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true).show()
+        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
+    }
+
+    private fun parseBeijingTime(s: String): Long? {
+        val t = s.trim()
+        if (t.isEmpty()) return null
+        for (p in arrayOf("yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm", "MM-dd HH:mm")) {
+            runCatching {
+                val f = ChargeStore.fmt(p)
+                f.isLenient = false
+                return f.parse(t)?.time
+            }
+        }
+        return null
+    }
+
+    private fun numOf(s: CharSequence?): Double? =
+        s?.toString()?.trim()?.toDoubleOrNull()?.takeIf { it >= 0 && it.isFinite() }
+
+    private fun numTxt(v: Double?, digits: Int): String = v?.let {
+        val s = String.format("%.${digits}f", it)
+        when {
+            s.endsWith(".00") -> s.dropLast(3)
+            digits == 1 && s.endsWith(".0") -> s.dropLast(2)
+            else -> s
+        }
+    } ?: "—"
+
+    private fun fmtKm(v: Double?): String = numTxt(v, 1)
+
+    private fun odoKm(v: Double?): String = v?.let { "${fmtKm(it)} km" } ?: "—"
+
+    private fun runKm(v: Double?): String = v?.let { "+${fmtKm(it)} km" } ?: "—"
+
+    private fun money(v: Double?): String = v?.let { "¥" + String.format("%.2f", it) } ?: "—"
+
+    // ────────────────────────── ② 历史行程（车机上传，手机查看） ──────────────────────────
+
+    private fun tripNum(v: Double, digits: Int = 1, unit: String = ""): String =
+        if (v.isNaN()) "—" else String.format("%.${digits}f%s", v, unit)
+
+    private fun renderTrips() {
+        val c0 = card()
+        c0.addView(label("历史行程", 15f, TEXT, bold = true))
+        c0.addView(label(
+            "行程以车机为准：车机启动时只读 EC_database.db 并上传至坚果云，手机仅下载查看。",
+            12f, SUB
+        ).apply { setPadding(0, 8.dp, 0, 0) })
+        val meta = row().apply { setPadding(0, 10.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+        meta.addView(label(
+            if (tripLoading) "正在同步…"
+            else tripMsg.ifEmpty { "已载入 ${tripRows.size} 条行程" },
+            11.5f, ACCENT
+        ), lpWeight(1f))
+        c0.addView(meta)
+        val b = row().apply { setPadding(0, 8.dp, 0, 0) }
+        b.addView(action("立即同步", true, true) { syncCarTrips(true) }, lpWeight(1f))
+        c0.addView(b)
+        page.addView(c0)
+
+        // 汇总
+        var sumKm = 0.0
+        var sumKwh = 0.0
+        var sumFuel = 0.0
+        var sumMs = 0L
+        for (t in tripRows) {
+            if (!t.distanceKm.isNaN()) sumKm += t.distanceKm
+            if (!t.energyKwh.isNaN()) sumKwh += t.energyKwh
+            if (!t.fuelL.isNaN()) sumFuel += t.fuelL
+            if (t.endMs > t.startMs) sumMs += t.endMs - t.startMs
+        }
+        val c1 = card()
+        c1.addView(label("行程汇总", 12f, SUB, bold = true))
+        val s1 = row().apply { setPadding(0, 10.dp, 0, 0) }
+        s1.addView(kvCol("行程数", "${tripRows.size} 次", 14f), lpWeight(0.7f))
+        s1.addView(kvCol("累计里程", tripNum(sumKm, 1, " km"), 14f, ACCENT), lpWeight(1.1f))
+        s1.addView(kvCol("累计电耗", tripNum(sumKwh, 1, " 度"), 14f), lpWeight(1f))
+        s1.addView(kvCol("累计油耗", tripNum(sumFuel, 1, " L"), 14f), lpWeight(0.9f))
+        c1.addView(s1)
+        c1.addView(label("累计行驶时长 ${sumMs / 3600000} 小时 ${(sumMs % 3600000) / 60000} 分",
+            11f, SUB).apply { setPadding(0, 8.dp, 0, 0) })
+        val firstMs = tripRows.filter { it.startMs > 0 }.minByOrNull { it.startMs }?.startMs
+        if (firstMs != null) {
+            c1.addView(label("统计自 ${ChargeStore.fmt("yyyy-MM-dd").format(Date(firstMs))}（车机能耗库首次记录）",
+                11f, SUB).apply { setPadding(0, 4.dp, 0, 0) })
+        }
+        page.addView(c1)
+
+        // 筛选
+        val zero = tripRows.count {
+            (it.energyKwh.isNaN() || it.energyKwh <= 0.01) &&
+                (it.distanceKm.isNaN() || it.distanceKm <= 0.01)
+        }
+        val hasKwh = tripRows.count { !it.energyKwh.isNaN() && it.energyKwh > 0.01 }
+        val hasKm = tripRows.count { !it.distanceKm.isNaN() && it.distanceKm > 0.01 }
+        val wrap = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val fr = row().apply { setPadding(0, 0, 0, 10.dp) }
+        val items = arrayOf(
+            0 to "全部 (${tripRows.size})",
+            1 to "0耗电0公里 ($zero)",
+            2 to "有电耗 ($hasKwh)",
+            3 to "有里程 ($hasKm)"
+        )
+        for ((id, text) in items) {
+            val selected = tripFilter == id
+            fr.addView(label(text, 12f, if (selected) Color.WHITE else ACCENT, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(10.dp, 7.dp, 10.dp, 7.dp)
+                background = round(if (selected) ACCENT else TINT, 9f)
+                setOnClickListener { tripFilter = id; render() }
+            }, lpWrap().apply { rightMargin = 6.dp })
+        }
+        wrap.addView(fr)
+        page.addView(wrap)
+
+        val shown = tripRows.filter { t ->
+            when (tripFilter) {
+                1 -> (t.energyKwh.isNaN() || t.energyKwh <= 0.01) &&
+                        (t.distanceKm.isNaN() || t.distanceKm <= 0.01)
+                2 -> !t.energyKwh.isNaN() && t.energyKwh > 0.01
+                3 -> !t.distanceKm.isNaN() && t.distanceKm > 0.01
+                else -> true
+            }
+        }.sortedByDescending { it.startMs }
+        if (shown.isEmpty()) {
+            page.addView(card().apply {
+                addView(label(if (tripRows.isEmpty()) "暂无历史行程" else "没有符合筛选条件的行程",
+                    15f, TEXT, bold = true))
+                addView(label(
+                    if (tripRows.isEmpty())
+                        "配置坚果云后点「立即同步」，即可下载查看车机上传的历史行程。"
+                    else "换个筛选条件试试。",
+                    12f, SUB
+                ).apply { setPadding(0, 6.dp, 0, 0) })
+            })
+            return
+        }
+        page.addView(label("显示最近 ${minOf(shown.size, 80)} 条（共 ${shown.size} 条）· 点条目看详情",
+            11.5f, SUB).apply { setPadding(2.dp, 0, 2.dp, 8.dp) })
+        val total = shown.size
+        for ((i, t) in shown.take(80).withIndex()) page.addView(buildTripCard(t, total - i))
+    }
+
+    private fun buildTripCard(t: CarTripStore.Trip, idx: Int): View = card().apply {
+        setOnClickListener { showTripDetail(t) }
+        val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(label("#$idx  ${t.startTime()} → ${t.endTime()}", 13f, TEXT, bold = true), lpWeight(1f))
+        top.addView(label(t.duration(), 11.5f, SUB), lpWrap())
+        addView(top)
+        val m = row().apply { setPadding(0, 8.dp, 0, 0) }
+        m.addView(kvCol("里程", tripNum(t.distanceKm, 1, " km"), 13.5f, ACCENT), lpWeight(1f))
+        m.addView(kvCol("电耗", tripNum(t.energyKwh, 2, " 度"), 13.5f), lpWeight(1f))
+        m.addView(kvCol("油耗", tripNum(t.fuelL, 2, " L"), 13.5f), lpWeight(1f))
+        addView(m)
+    }
+
+    /** 行程详情：iOS 分组卡片风格，时间轴 + 大号指标 + 行程小结。 */
+    private fun showTripDetail(t: CarTripStore.Trip) {
+        val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
+        val c = card().apply {
+            setPadding(20.dp, 20.dp, 20.dp, 16.dp)
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
+        }
+
+        // 标题栏
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label("行程详情", 18f, TEXT, bold = true), lpWeight(1f))
+        head.addView(ghost("✕", SUB) { dialog.dismiss() }, lpWrap())
+        c.addView(head)
+        val dateText = if (t.startMs > 0) ChargeStore.fmt("yyyy年M月d日 E").format(Date(t.startMs)) else ""
+        if (dateText.isNotEmpty()) {
+            c.addView(label(dateText, 12f, SUB).apply { setPadding(0, 4.dp, 0, 0) })
+        }
+
+        c.addView(divider())
+
+        // 时间轴
+        val tl = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val startBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label("出发", 11f, SUB))
+            addView(label(if (t.startMs > 0) ChargeStore.fmt("HH:mm").format(Date(t.startMs)) else "-",
+                20f, TEXT, bold = true).apply { setPadding(0, 2.dp, 0, 0) })
+        }
+        tl.addView(startBox, lpWeight(1f))
+        val mid = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(View(this@MainActivity).apply {
+                setBackgroundColor(LINE)
+                layoutParams = LinearLayout.LayoutParams(28.dp, 1.dp)
+            })
+            addView(label("→", 18f, ACCENT, bold = true).apply { setPadding(3.dp, 0, 3.dp, 0) })
+            addView(View(this@MainActivity).apply {
+                setBackgroundColor(LINE)
+                layoutParams = LinearLayout.LayoutParams(28.dp, 1.dp)
+            })
+        }
+        tl.addView(mid, lpWrap())
+        val endBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.RIGHT
+            addView(label("到达", 11f, SUB))
+            addView(label(if (t.endMs > 0) ChargeStore.fmt("HH:mm").format(Date(t.endMs)) else "-",
+                20f, TEXT, bold = true).apply { setPadding(0, 2.dp, 0, 0) })
+        }
+        tl.addView(endBox, lpWeight(1f))
+        c.addView(tl)
+        c.addView(label("用时 ${t.duration()}", 11.5f, ACCENT, bold = true).apply {
+            background = round(TINT, 9f)
+            setPadding(12.dp, 5.dp, 12.dp, 5.dp)
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = 10.dp; gravity = Gravity.CENTER_HORIZONTAL })
+
+        // 三项核心指标
+        val metrics = row().apply { setPadding(0, 16.dp, 0, 0) }
+        fun metric(name: String, value: String, color: Int): View = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(SOFT, 12f)
+            setPadding(8.dp, 12.dp, 8.dp, 12.dp)
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(label(value, 18f, color, bold = true))
+            addView(label(name, 11f, SUB).apply { setPadding(0, 5.dp, 0, 0) })
+        }
+        metrics.addView(metric("里程 km", tripNum(t.distanceKm, 1), ACCENT),
+            lpWeight(1f).apply { rightMargin = 6.dp })
+        metrics.addView(metric("电耗 度", tripNum(t.energyKwh, 2), TEXT),
+            lpWeight(1f).apply { rightMargin = 6.dp })
+        metrics.addView(metric("油耗 L", tripNum(t.fuelL, 2), TEXT), lpWeight(1f))
+        c.addView(metrics)
+
+        // 行程小结（仅由真实列精确计算）
+        val notes = ArrayList<String>()
+        val hours = if (t.endMs > t.startMs) (t.endMs - t.startMs) / 3600000.0 else 0.0
+        val km = if (!t.distanceKm.isNaN() && t.distanceKm > 0) t.distanceKm else 0.0
+        if (hours > 0 && km > 0) notes.add("平均速度 ${tripNum(km / hours, 1, " km/h")}")
+        if (km > 0 && !t.energyKwh.isNaN() && t.energyKwh > 0)
+            notes.add("百公里电耗 ${tripNum(t.energyKwh / km * 100, 1, " 度")}")
+        if (km > 0 && !t.fuelL.isNaN() && t.fuelL > 0)
+            notes.add("百公里油耗 ${tripNum(t.fuelL / km * 100, 2, " L")}")
+        if (notes.isNotEmpty()) {
+            val sumBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = round(SOFT, 12f)
+                setPadding(14.dp, 12.dp, 14.dp, 12.dp)
+            }
+            sumBox.addView(label("行程小结", 11.5f, SUB, bold = true))
+            for (n in notes) {
+                sumBox.addView(label("·  $n", 12.5f, TEXT).apply { setPadding(0, 5.dp, 0, 0) })
+            }
+            c.addView(sumBox, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = 12.dp })
+        }
+
+        c.addView(divider())
+        c.addView(action("关闭", true, true) { dialog.dismiss() },
+            LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val cardWidth = minOf(
+            maxOf(resources.displayMetrics.widthPixels - 72.dp, 220.dp),
+            400.dp
+        )
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(24.dp, 24.dp, 24.dp, 24.dp)
+            addView(c, LinearLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val sv = ScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(inner)
+        }
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
+            addView(sv, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        dialog.setContentView(outer)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(MATCH_PARENT, MATCH_PARENT)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.55f)
+        }
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.show()
+    }
+
+    /** 自动或手动下载车机行程（BydCompanion/car_trips.json），车机为唯一来源，仅本地缓存查看。 */
+    private fun syncCarTrips(manual: Boolean) {
+        if (!manual && !CarTripSync.shouldAutoRun()) return
+        tripAutoTried = true
+        CarTripSync.markRun()
+        tripLoading = true
+        if (manual) tripMsg = "正在同步…"
+        val netId = beginNet(if (manual) "同步历史行程" else "自动同步历史行程")
+        render()
+        CoroutineScope(Dispatchers.IO).launch {
+            val out = CarTripSync.run(this@MainActivity)
+            runOnUiThread {
+                endNet(netId)
+                tripLoading = false
+                tripRows = CarTripStore.load()
+                tripMsg = out.message
+                netToast(if (out.ok) "历史行程同步完成" else "历史行程同步失败",
+                    out.message, out.ok, manual)
+                render()
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (permDialog?.isShowing == true) refreshPermissionDialog()
+    }
+
+    // ────────────────────────── ③ 车辆（实时车况 + 远程控制） ──────────────────────────
+
+    /** 展示用车况：本地控制态覆盖云端旧快照，直到刷新车况或云端出现更新快照。 */
+    private fun displayBrief(): JSONObject? {
+        val ov = ctrlOverride ?: return briefJson
+        val out = briefJson?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val it = ov.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            out.put(k, ov.opt(k))
+        }
+        return out
+    }
+
+    /** 车况与控制合并为一页：总览 + 车身姿态图 + 状态化控制卡 + 精简车况分组。 */
+    private fun renderVehicle() {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val d = displayBrief()
+        val vis = visualOf(d)
+        val canCtrl = WatchControl.ready()
+
+        // ── 总览卡 ──
+        val hero = card()
+        val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(label("车辆", 18f, TEXT, bold = true), lpWrap().apply { rightMargin = 8.dp })
+        val (srcText, srcBg, srcFg) = if (ctrlOverride != null)
+            Triple("本地状态", Color.rgb(255, 244, 230), WARN)
+        else if (d != null)
+            Triple("云端快照", TINT, ACCENT)
+        else
+            Triple("未读取", SOFT, SUB)
+        top.addView(label(srcText, 11f, srcFg, bold = true).apply {
+            background = round(srcBg, 8f)
+            setPadding(8.dp, 3.dp, 8.dp, 3.dp)
+        }, lpWrap().apply { rightMargin = 8.dp })
+        top.addView(View(this), lpWeight(1f))
+        top.addView(ghost("刷新车况") { readBrief() }, lpWrap())
+        hero.addView(top)
+        if (d != null) {
+            val timeLine = (if (ctrlOverride != null) "本地记忆 · " else "") +
+                "云端快照 ${cloudTimeText(d)}" + if (ctrlOverride == null) " · 北京时间" else ""
+            hero.addView(label(timeLine, 11.5f, SUB).apply { setPadding(0, 4.dp, 0, 0) })
+        }
+        if (d != null) {
+            val soc = intOf(d, "elecPercent")
+            val oil = num(d, "oilPercent")?.takeIf { it in 0.0..100.0 }
+            val charging = chargingOf(d)
+            val power = num(d, "chargingPower")
+            val energy = row().apply { setPadding(0, 10.dp, 0, 2.dp) }
+            energy.addView(kvCol("电量", if (soc == null) "--" else "$soc%", 26f),
+                lpWeight(1f).apply { rightMargin = 6.dp })
+            energy.addView(kvCol("油箱油量", if (oil == null) "--" else "${fmtNum(oil)}%", 26f),
+                lpWeight(1f))
+            hero.addView(energy)
+            hero.addView(label(
+                if (charging) "● 充电中${if (power != null) " · ${fmtNum(power)} kW" else ""}"
+                else "○ 未充电 · 动力电池 SOC",
+                12f, if (charging) GREEN else SUB, bold = charging
+            ).apply { setPadding(0, 6.dp, 0, 2.dp) })
+            // 云端 hevMileage 偶有大于总里程的脏值：判为无效，EV/HEV 均如实显示 "--"
+            val totalOdo = num(d, "totalMileage")?.takeIf { it >= 0 }
+            val hevOdo = num(d, "hevMileage")?.takeIf { totalOdo != null && it in 0.0..totalOdo }
+            val evOdo = if (totalOdo != null && hevOdo != null) totalOdo - hevOdo else null
+            val odo = row().apply { setPadding(0, 6.dp, 0, 0) }
+            odo.addView(kvCol("总里程 km", fmtKm(totalOdo), 14f), lpWeight(1f).apply { rightMargin = 6.dp })
+            odo.addView(kvCol("EV里程 km", fmtKm(evOdo), 14f), lpWeight(1f).apply { rightMargin = 6.dp })
+            odo.addView(kvCol("HEV里程 km", fmtKm(hevOdo), 14f), lpWeight(1f))
+            hero.addView(odo)
+            val rng = row().apply { setPadding(0, 10.dp, 0, 2.dp) }
+            rng.addView(kvCol("纯电续航 km", fmtKm(num(d, "evEndurance")), 14f), lpWeight(1f).apply { rightMargin = 6.dp })
+            rng.addView(kvCol("燃油续航 km", fmtKm(num(d, "oilEndurance")), 14f), lpWeight(1f).apply { rightMargin = 6.dp })
+            rng.addView(kvCol("综合续航 km", fmtKm(num(d, "enduranceMileage")), 14f), lpWeight(1f))
+            hero.addView(rng)
+        } else {
+            hero.addView(label(
+                if (briefLoading) "正在向云端请求实时车况…" else
+                    if (briefMsg.isNotEmpty()) briefMsg else "扫码授权后点「刷新车况」，即可读取电量、里程、胎压并远程控制。",
+                12.5f, SUB
+            ).apply { setPadding(0, 10.dp, 0, 2.dp) })
+        }
+        if (!canCtrl && !WatchCloud.isLoginLost()) {
+            hero.addView(label("尚未扫码授权，云端车况与远程控制暂不可用", 11.5f, SUB)
+                .apply { setPadding(0, 10.dp, 0, 0) })
+        }
+        page.addView(hero)
+
+        // ── 授权引导：仅未授权 / 扫码中 / 登录失效时展开，平时不占版面 ──
+        if (lastQr != null || !canCtrl || qrMsg.isNotEmpty()) {
+            val authCard = card()
+            authCard.addView(label("云端授权", 15f, TEXT, bold = true))
+            val qr = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.WHITE)
+                setPadding(8.dp, 8.dp, 8.dp, 8.dp)
+                visibility = if (lastQr == null) View.GONE else View.VISIBLE
+                if (lastQr != null) setImageBitmap(lastQr)
+            }
+            val side = minOf(qrSizePx(), 220.dp)
+            val qrLp = if (landscape) {
+                LinearLayout.LayoutParams(side, side).apply { gravity = Gravity.CENTER_VERTICAL; rightMargin = 14.dp }
+            } else {
+                LinearLayout.LayoutParams(side, side).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = 8.dp }
+            }
+            val ops = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            ops.addView(label(qrMsg.ifEmpty {
+                if (WatchCloud.isLoginLost()) "云端登录已失效，请用官方比亚迪 App 重新扫码并点确认。"
+                else "用官方比亚迪 App 扫码并点确认后，即可显示实时车况与远程控制。"
+            }, 12.5f, if (WatchCloud.isLoginLost()) RED else SUB)
+                .apply { setPadding(0, 8.dp, 0, 10.dp) })
+            val b1 = row()
+            b1.addView(action(if (WatchCloud.hasSession()) "重新扫码授权" else "扫码授权", true) { startQr() },
+                lpWeight(1f).apply { rightMargin = 8.dp })
+            b1.addView(action("刷新车况", false) { readBrief() }, lpWeight(1f))
+            ops.addView(b1)
+            if (landscape) {
+                val line = row().apply { gravity = Gravity.CENTER_VERTICAL }
+                line.addView(qr, qrLp)
+                line.addView(ops, lpWeight(1f))
+                authCard.addView(line)
+            } else {
+                authCard.addView(qr, qrLp)
+                authCard.addView(ops)
+            }
+            page.addView(authCard)
+        }
+
+        // ── 车身姿态图：四轮胎压气泡 + 门锁 / 门窗 / 尾门状态 ──
+        if (d != null &&
+            (vis.tireKpa != null || vis.lockState != null || vis.bodyClosed != null || vis.trunkLid != null)
+        ) {
+            val vc = card()
+            val h = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            h.addView(label("车况一览", 14.5f, TEXT, bold = true), lpWeight(1f))
+            h.addView(label("胎压 · 门窗 · 尾门", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
+            vc.addView(h)
+            vc.addView(VehicleDiagramView(this).apply { visual = vis },
+                LinearLayout.LayoutParams(MATCH_PARENT, if (landscape) 196.dp else 220.dp)
+                    .apply { topMargin = 4.dp })
+
+            val winKnown = vis.windows?.filterNotNull().orEmpty()
+            val winOpen = winKnown.count { it != 1 }
+            val gear = intOf(d, "powerGear")
+            val online = intOf(d, "onlineStatus")
+            val powerTxt = buildString {
+                if (gear == 1) append("熄火")
+                if (online == 1) { if (isNotEmpty()) append(" · "); append("在线") }
+                else if (online == 0) { if (isNotEmpty()) append(" · "); append("离线") }
+            }.ifEmpty { "--" }
+            val chips = row().apply { weightSum = 4f; isBaselineAligned = false; setPadding(0, 8.dp, 0, 0) }
+            val chipData = listOf(
+                Triple("门锁", when (vis.lockState) { true -> "已上锁"; false -> "未上锁"; null -> "--" },
+                    when (vis.lockState) { true -> GREEN; false -> WARN; null -> SUB }),
+                Triple("车窗", if (winKnown.isEmpty()) "--" else if (winOpen == 0) "四窗已关" else "$winOpen 窗未关",
+                    if (winKnown.isEmpty()) SUB else if (winOpen == 0) GREEN else WARN),
+                Triple("后备箱", when (vis.trunkLid) { 0 -> "已关闭"; null -> "--"; else -> "已开启" },
+                    when (vis.trunkLid) { 0 -> GREEN; null -> SUB; else -> WARN }),
+                Triple("电源/在线", powerTxt, if (online == 1) GREEN else SUB)
+            )
+            chipData.forEachIndexed { i, (t, v, c) ->
+                chips.addView(statusChip(t, v, c), lpWeight(1f).apply { if (i > 0) leftMargin = 6.dp })
+            }
+            vc.addView(chips)
+            page.addView(vc)
+        }
+
+        // ── 远程控制：卡片实时带出对应车况状态 ──
+        addControlCards(d, vis, canCtrl, landscape)
+
+        // ── 其余车况分组（已融合进总览 / 姿态图 / 控制卡的字段不再重复列出） ──
+        if (d != null) {
+            val skipGroups = setOf("胎压", "车门与车身")
+            val skipLabels = setOf(
+                "动力电池电量 SOC (%)", "充电状态", "充电功率 (kW)",
+                "总里程 (km)", "混动里程 (km)", "油箱油量 (%)", "燃油续航 (km)",
+                "纯电续航 (km)", "综合续航 (km)",
+                "在线状态", "电源档位", "车速 (km/h)", "云端快照时间"
+            )
+            for ((g, items) in effectiveGroups(d, skipGroups, skipLabels)) {
+                if (items.isEmpty()) continue
+                val gc = card()
+                gc.addView(label(g, 13f, if (g == "告警与油液") RED else ACCENT, bold = true))
+                for ((k, v) in items) {
+                    val lr = row().apply { setPadding(0, 5.dp, 0, 0) }
+                    lr.addView(label(k, 12.5f, SUB), lpWeight(1f).apply { rightMargin = 10.dp })
+                    lr.addView(label(v, 12.5f, if (g == "告警与油液") RED else TEXT, bold = true)
+                        .apply { gravity = Gravity.END }, lpWrap())
+                    gc.addView(lr)
+                }
+                page.addView(gc)
+            }
+        }
+
+        // ── 页尾授权管理（已授权时才出现） ──
+        if (canCtrl) {
+            val fm = card()
+            fm.addView(label("云端授权", 13.5f, TEXT, bold = true))
+            val vin = CredentialManager.get(CredentialManager.BLE_WATCH_VIN, "")
+            val masked = if (vin.length >= 10) "${vin.take(6)}****${vin.takeLast(4)}" else vin
+            fm.addView(label(if (masked.isEmpty()) "已绑定车辆" else "已绑定车辆 VIN：$masked",
+                12f, SUB).apply { setPadding(0, 6.dp, 0, 10.dp) })
+            val ar = row()
+            ar.addView(action("重新扫码", false) { startQr() }, lpWeight(1f).apply { rightMargin = 8.dp })
+            ar.addView(action("清除授权", false) {
+                AlertDialog.Builder(this)
+                    .setTitle("清除云端授权")
+                    .setMessage("清除后需重新用官方比亚迪 App 扫码，已保存的充电记录不会删除。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("清除") { _, _ ->
+                        WatchQrService.cancel()
+                        endNet(qrNetId)
+                        WatchQrService.clearSession()
+                        WatchCloud.clearLoginLost()
+                        lastQr = null
+                        qrMsg = ""
+                        briefJson = null
+                        briefMsg = ""
+                        ctrlMsg = ""
+                        ctrlOverride = null
+                        ctrlOverrideAt = 0L
+                        ChargeStore.clearCtrlOverride()
+                        render()
+                    }.show()
+            }, lpWeight(1f))
+            fm.addView(ar)
+            page.addView(fm)
+        }
+
+        val note = card()
+        note.addView(label("小提示", 13f, ACCENT, bold = true))
+        note.addView(label(
+            "云端这个通道不返回执行终态，结果如实显示「已下发」；锁车后约 1 秒起读实时车况复核门锁。" +
+                "后备箱与车窗合为单卡，按当前车况切换开/关、关窗/透气动作；关窗/透气需车辆熄火（关窗为四窗全关，不支持单扇），开/关尾门需电动尾门且只动尾门、不改变四门门锁。" +
+                "熄火走 CLOSEAIR（关空调指令），下发后本地记住「已熄火」。" +
+                "顶部「云端快照」为车机最近一次上报，「本地状态」为下发后本地记住的值，点「刷新车况」同步云端并以云端为准。",
+            11.5f, SUB
+        ).apply { setPadding(0, 6.dp, 0, 0) })
+        page.addView(note)
+    }
+
+    private fun fmtNum(v: Double): String =
+        if (v == v.toInt().toDouble()) "${v.toInt()}" else String.format("%.1f", v)
+
+    private fun visualOf(d: JSONObject?): VehicleVisual {
+        if (d == null) return VehicleVisual()
+        fun i(k: String): Int? = intOf(d, k)?.takeIf { it != -999 && it != -1 && it != 999 && it >= 0 }
+        val tires = arrayOf(
+            i("leftFrontTirepressure"), i("rightFrontTirepressure"),
+            i("leftRearTirepressure"), i("rightRearTirepressure")
+        )
+        val tstat = arrayOf(
+            i("leftFrontTireStatus"), i("rightFrontTireStatus"),
+            i("leftRearTireStatus"), i("rightRearTireStatus")
+        )
+        val locks = arrayOf(
+            i("leftFrontDoorLock"), i("rightFrontDoorLock"),
+            i("leftRearDoorLock"), i("rightRearDoorLock")
+        )
+        val wins = arrayOf(
+            i("leftFrontWindow"), i("rightFrontWindow"),
+            i("leftRearWindow"), i("rightRearWindow")
+        )
+        val lockState = when {
+            locks.all { it == 2 } -> true
+            locks.any { it != null && it != 2 } -> false
+            else -> null
+        }
+        return VehicleVisual(
+            tireKpa = tires.takeIf { it.any { v -> v != null } },
+            tireStatus = tstat.takeIf { it.any { v -> v != null } },
+            doorLocks = locks.takeIf { it.any { v -> v != null } },
+            windows = wins.takeIf { it.any { v -> v != null } },
+            trunkLid = i("trunkLid"),
+            locked = lockState
+        )
+    }
+
+    /** 姿态图下方的状态小卡：标题 + 状态值，水平居中。 */
+    private fun statusChip(title: String, value: String, color: Int): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = 56.dp
+            background = round(SOFT, 10f)
+            setPadding(4.dp, 8.dp, 4.dp, 8.dp)
+            addView(label(title, 10f, SUB).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(label(value, 12f, color, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, 3.dp, 0, 0)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+    // ────────────────────────── ④ 远程控制 ──────────────────────────
+
+    private data class CtrlUi(
+        val icon: Int, val hint: String, val detail: String, val tip: String
+    )
+
+    private fun ctrlUi(cmd: WatchControl.Cmd): CtrlUi = when (cmd) {
+        WatchControl.Cmd.LOCK -> CtrlUi(
+            R.drawable.ic_ctrl_lock, "",
+            "将向车辆下发「锁车」指令，四门上锁。",
+            "锁车后约 1 秒起自动拉车况复核，锁好立即出结果。请勿连续频繁下发。")
+        WatchControl.Cmd.UNLOCK -> CtrlUi(
+            R.drawable.ic_ctrl_unlock, "请确认周边安全",
+            "将向车辆下发「解锁」指令，四门解锁。",
+            "解锁属于高风险操作，请确认车辆周围环境安全。请勿连续频繁下发。")
+        WatchControl.Cmd.FIND -> CtrlUi(
+            R.drawable.ic_ctrl_find, "",
+            "车辆会响应灯光/鸣笛，方便在停车场找到它。",
+            "寻车为一次性动作，车况里没有对应状态，请留意车辆响应。请勿连续频繁下发。")
+        WatchControl.Cmd.CLOSEWINDOW -> CtrlUi(
+            R.drawable.ic_ctrl_window, "需车辆熄火",
+            "将向车辆下发「关车窗」指令，四门车窗全部关闭（不支持只关单扇）。",
+            "需在车辆熄火状态下使用，否则云端会返回 code=283。请勿连续频繁下发。")
+        WatchControl.Cmd.DOWNWINDOW -> CtrlUi(
+            R.drawable.ic_ctrl_vent, "需车辆熄火",
+            "将向车辆下发「车窗透气」指令，四门车窗各降透气档。",
+            "需在车辆熄火状态下使用，否则云端会返回 code=283。请勿连续频繁下发。")
+        WatchControl.Cmd.OPENTRUNK -> CtrlUi(
+            R.drawable.ic_ctrl_trunk_open, "需电动尾门",
+            "将向车辆下发「开后备箱」指令，只开启电动尾门，不改变四门门锁。",
+            "需车辆配备电动尾门；与官方 App 一致，开尾门不会解锁车辆，关尾门也不会自动落锁。" +
+                "请勿连续频繁下发。")
+        WatchControl.Cmd.CLOSETRUNK -> CtrlUi(
+            R.drawable.ic_ctrl_trunk_close, "需电动尾门",
+            "将向车辆下发「关后备箱」指令，关闭电动尾门。",
+            "需车辆配备电动尾门。请勿连续频繁下发。")
+        WatchControl.Cmd.OFF -> CtrlUi(
+            R.drawable.ic_ctrl_off, "关空调联动",
+            "将向车辆下发「熄火」指令；扫码通道底层为 CLOSEAIR（关空调指令），实测可联动车辆熄火。",
+            "部分车型只关空调、不动发动机；下发后本地会记住已熄火状态，点「刷新车况」可核对真实电源档位。" +
+                "请勿连续频繁下发。")
+    }
+
+    /** 控制卡动态定义：后备箱与车窗按当前车况决定动作；判据不足时 cmd=null 并禁用。 */
+    private data class CtrlSlot(
+        val title: String,
+        val icon: Int,
+        val hint: String,
+        val hintColor: Int,
+        val cmd: WatchControl.Cmd?,
+        val local: Boolean = false
+    )
+
+    /** 6 张控制卡：锁车 / 解锁 / 寻车 / 车窗(关窗↔透气) / 后备箱(开↔关) / 熄火。 */
+    private fun ctrlSlots(d: JSONObject?, vis: VehicleVisual): List<CtrlSlot> {
+        val lockUi = ctrlUi(WatchControl.Cmd.LOCK)
+        val unlockUi = ctrlUi(WatchControl.Cmd.UNLOCK)
+        val findUi = ctrlUi(WatchControl.Cmd.FIND)
+        val offUi = ctrlUi(WatchControl.Cmd.OFF)
+        val (lockHint, lockColor) = ctrlHint(WatchControl.Cmd.LOCK, d, vis, lockUi.hint)
+        val (findHint, findColor) = ctrlHint(WatchControl.Cmd.FIND, d, vis, findUi.hint)
+        val (offHint, offColor) = ctrlHint(WatchControl.Cmd.OFF, d, vis, offUi.hint)
+        val unknown = "状态未知 · 请刷新"
+
+        val winSlot = run {
+            val wins = vis.windows
+            val local = ctrlOverride?.has("leftFrontWindow") == true
+            when {
+                wins == null || wins.size != 4 || wins.any { it == null } ->
+                    CtrlSlot("车窗", R.drawable.ic_ctrl_window, unknown, SUB, null)
+                wins.all { it == 1 } ->
+                    CtrlSlot("车窗透气", R.drawable.ic_ctrl_vent, "四窗已关", GREEN,
+                        WatchControl.Cmd.DOWNWINDOW, local)
+                else -> {
+                    val open = wins.count { it != 1 }
+                    CtrlSlot("关车窗", R.drawable.ic_ctrl_window, "$open 窗未关", WARN,
+                        WatchControl.Cmd.CLOSEWINDOW, local)
+                }
+            }
+        }
+        val trunkSlot = run {
+            val local = ctrlOverride?.has("trunkLid") == true
+            when {
+                vis.trunkLid == null ->
+                    CtrlSlot("后备箱", R.drawable.ic_ctrl_trunk_open, unknown, SUB, null)
+                vis.trunkLid == 0 ->
+                    CtrlSlot("开后备箱", R.drawable.ic_ctrl_trunk_open, "尾门已关", GREEN,
+                        WatchControl.Cmd.OPENTRUNK, local)
+                else ->
+                    CtrlSlot("关后备箱", R.drawable.ic_ctrl_trunk_close, "尾门已开", WARN,
+                        WatchControl.Cmd.CLOSETRUNK, local)
+            }
+        }
+        return listOf(
+            CtrlSlot("锁车", lockUi.icon, lockHint, lockColor, WatchControl.Cmd.LOCK),
+            CtrlSlot("解锁", unlockUi.icon, unlockUi.hint, SUB, WatchControl.Cmd.UNLOCK),
+            CtrlSlot("寻车", findUi.icon, findHint, findColor, WatchControl.Cmd.FIND),
+            winSlot,
+            trunkSlot,
+            CtrlSlot("熄火", offUi.icon, offHint, offColor, WatchControl.Cmd.OFF,
+                ctrlOverride?.has("powerGear") == true)
+        )
+    }
+
+    /** 6 张云控卡片，后备箱与车窗按当前状态切换动作，其余带出对应实时车况。 */
+    private fun addControlCards(d: JSONObject?, vis: VehicleVisual, canCtrl: Boolean, landscape: Boolean) {
+        val cols = if (landscape) 4 else 3
+        val ctrl = card()
+        val ch = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        ch.addView(label("远程控制", 17f, TEXT, bold = true), lpWeight(1f))
+        ch.addView(label("点击卡片二次确认", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
+        ctrl.addView(ch)
+        ctrl.addView(label("经比亚迪云端下发，后备箱与车窗按当前状态切换动作；状态未知时请先刷新车况。请勿连续频繁下发。", 11.5f, SUB)
+            .apply { setPadding(0, 5.dp, 0, 0) })
+        if (!canCtrl) {
+            ctrl.addView(label("尚未扫码授权或登录已失效，授权后即可使用", 11.5f, RED, bold = true)
+                .apply { setPadding(0, 8.dp, 0, 0) })
+        }
+        if (ctrlMsg.isNotEmpty()) {
+            val ok = ctrlMsg.contains("已下发") || ctrlMsg.contains("已上锁")
+            val fail = ctrlMsg.contains("失败") || ctrlMsg.contains("未全部上锁")
+            ctrl.addView(label(ctrlMsg, 12.5f,
+                if (fail) RED else if (ok) GREEN else SUB, bold = ok || fail)
+                .apply { setPadding(0, 10.dp, 0, 0) })
+        }
+
+        val cellMinH = if (landscape) 94.dp else 102.dp
+        val cooldown = System.currentTimeMillis() < ctrlCooldownUntil
+        ctrlSlots(d, vis).chunked(cols).forEachIndexed { rowIdx, rowSlots ->
+            val r = row().apply {
+                weightSum = cols.toFloat()
+                isBaselineAligned = false
+            }
+            rowSlots.forEach { slot ->
+                var hint = slot.hint
+                if (slot.local && slot.cmd != null && hint.isNotBlank()) hint = "$hint · 本地"
+                val busy = ctrlBusy != null && ctrlBusy == slot.cmd
+                val c = controlCard(slot, hint,
+                    canCtrl && slot.cmd != null && ctrlBusy == null && !cooldown, busy, cellMinH)
+                // 每卡左右各 4dp、weight 均分：列宽严格一致，末行单卡也不会被拉满整行
+                r.addView(c, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply {
+                    leftMargin = 4.dp
+                    rightMargin = 4.dp
+                })
+            }
+            ctrl.addView(r, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = 12.dp + if (rowIdx > 0) 8.dp else 0 })
+        }
+        page.addView(ctrl)
+    }
+
+    /** 卡片上的实时状态短标；无车况判据时退回条件提示。 */
+    private fun ctrlHint(
+        cmd: WatchControl.Cmd, d: JSONObject?, vis: VehicleVisual, fallback: String
+    ): Pair<String, Int> {
+        val empty = if (fallback.isEmpty()) " " else fallback
+        return when (cmd) {
+            WatchControl.Cmd.LOCK -> when (vis.lockState) {
+                true -> "● 已上锁" to GREEN
+                false -> "● 未上锁" to WARN
+                null -> empty to SUB
+            }
+            WatchControl.Cmd.FIND -> when (intOf(d, "onlineStatus")) {
+                1 -> "车辆在线" to GREEN
+                0 -> "车辆离线" to SUB
+                else -> empty to SUB
+            }
+            WatchControl.Cmd.OFF -> when (intOf(d, "powerGear")) {
+                1 -> "● 已熄火" to GREEN
+                3 -> "● 已上电" to WARN
+                else -> empty to SUB
+            }
+            else -> empty to SUB
+        }
+    }
+
+    /** 紧凑等高卡片式指令按钮：图标 + 标题 + 实时状态/条件短标，整卡居中可点。 */
+    private fun controlCard(
+        slot: CtrlSlot, hint: String, enabled: Boolean, busy: Boolean, minH: Int
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        minimumHeight = minH
+        background = round(SOFT, 12f)
+        setPadding(8.dp, 11.dp, 8.dp, 11.dp)
+        isEnabled = enabled
+        isClickable = enabled
+        alpha = if (enabled) 1f else 0.45f
+        setOnClickListener { slot.cmd?.let { confirmControl(it) } }
+
+        addView(ImageView(context).apply {
+            setImageResource(slot.icon)
+            drawable?.setTint(ACCENT)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }, LinearLayout.LayoutParams(28.dp, 28.dp).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        addView(label(if (busy) "${slot.title}中…" else slot.title, 13f, TEXT, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 7.dp, 0, 0)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(label(hint, 10f, slot.hintColor, bold = slot.hintColor != SUB).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 3.dp, 0, 0)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    // ────────────────────────── ⑤ 设置 ──────────────────────────
+
+    private fun renderSettings() {
+        val autoOn = ChargeEngine.autoEnabled()
+
+        val pc = card()
+        pc.addView(label("权限与授权", 15f, TEXT, bold = true))
+        pc.addView(label("逐项点击开启，返回后自动更新状态", 12f, SUB)
+            .apply { setPadding(0, 4.dp, 0, 10.dp) })
+        PermissionHub.items(this).forEach { item ->
+            val badge = permissionBadge(item.state)
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = round(SOFT, 10f)
+                setPadding(12.dp, 9.dp, 12.dp, 9.dp)
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { bottomMargin = 8.dp }
+            }
+            val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            top.addView(label(item.title, 13.5f, TEXT, bold = true), lpWeight(1f).apply { rightMargin = 8.dp })
+            top.addView(label(badge.first, 12f, badge.second, bold = true), lpWrap())
+            box.addView(top)
+            val bottom = row().apply { setPadding(0, 4.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+            bottom.addView(label(item.desc, 11.5f, SUB), lpWeight(1f).apply { rightMargin = 8.dp })
+            bottom.addView(action(if (item.granted) "重新设置" else item.actionText, !item.granted, true) {
+                launchPermission(item)
+            }, lpWrap())
+            box.addView(bottom)
+            pc.addView(box)
+        }
+        page.addView(pc)
+
+        val cs = card()
+        cs.addView(label("通知监听自检", 15f, TEXT, bold = true))
+        cs.addView(label("仅靠官方比亚迪 App 充电提醒即时记账并优先取通知电量；无定时闹钟、无常驻服务、不保活。充电前打开一次本 App 会自动免授权恢复监听，也可点下方「恢复监听」", 12f, SUB)
+            .apply { setPadding(0, 4.dp, 0, 10.dp) })
+        PermissionHub.notificationSelfCheck(this).forEach { (k, v) ->
+            val lr = row().apply { setPadding(0, 5.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+            lr.addView(label(k, 12.5f, SUB), lpWrap().apply { rightMargin = 10.dp })
+            lr.addView(label(v, 12f, TEXT, bold = true).apply { gravity = Gravity.END }, lpWeight(1f))
+            cs.addView(lr)
+        }
+        val rs = row().apply { setPadding(0, 10.dp, 0, 0) }
+        rs.addView(action("直达通知使用权", true) {
+            launchPermission(PermissionHub.items(this).first { it.key == "notify" })
+        }, lpWeight(1f).apply { rightMargin = 6.dp })
+        rs.addView(action("恢复监听", false) {
+            lastRestoreAt = System.currentTimeMillis()
+            PermissionHub.restoreNotifyListener(this) { ok ->
+                runCatching {
+                    if (!isFinishing) {
+                        Toast.makeText(this, if (ok) "通知监听已恢复 ✓" else "系统仍未绑定监听，授权条目见上方自检", Toast.LENGTH_SHORT).show()
+                        render()
+                    }
+                }
+            }
+        }, lpWeight(1f))
+        cs.addView(rs)
+        val rs2 = row().apply { setPadding(0, 8.dp, 0, 0) }
+        rs2.addView(action("刷新", false) { render() }, lpWeight(1f).apply { rightMargin = 6.dp })
+        rs2.addView(action("复制诊断", false) {
+            val lines = PermissionHub.notificationSelfCheck(this).map { "${it.first}：${it.second}" }
+            val ev = runCatching { ChargeStore.events(10).map { it.second } }.getOrDefault(emptyList())
+            val report = listOf(
+                "比亚迪用车助手 v${appVersion().first} (code ${appVersion().second}) · ${packageName}",
+                "系统 Android ${Build.VERSION.SDK_INT}"
+            ) + lines + listOf("── 最近事件 ──") + ev
+            runCatching {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("诊断信息", report.joinToString("\n")))
+                Toast.makeText(this, "诊断信息已复制，可粘贴发我", Toast.LENGTH_SHORT).show()
+            }.onFailure { Toast.makeText(this, "复制失败：$it", Toast.LENGTH_SHORT).show() }
+        }, lpWeight(1f))
+        cs.addView(rs2)
+        page.addView(cs)
+
+        val c1 = card()
+        c1.addView(label("自动记录", 15f, TEXT, bold = true))
+        val ar1 = row().apply { setPadding(0, 8.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+        ar1.addView(label("自动记账开关", 13f, TEXT), lpWeight(1f))
+        ar1.addView(action(if (autoOn) "已开启 · 点此关闭" else "已关闭 · 点此开启", autoOn, true) {
+            ChargeEngine.setAutoEnabled(!autoOn)
+            Toast.makeText(this, if (autoOn) "已关闭自动记录" else "已开启自动记录", Toast.LENGTH_SHORT).show()
+            render()
+        }, lpWrap())
+        c1.addView(ar1)
+        c1.addView(label(
+            "官方比亚迪 App 弹出开始/结束充电提醒时立即记账，起止电量优先取通知中的「当前电量」。无定时轮询、无常驻前台服务与通知栏；若手机杀后台导致监听断开，重新打开本 App 即可恢复。",
+            12f, SUB
+        ).apply { setPadding(0, 8.dp, 0, 10.dp) })
+        val br = row()
+        br.addView(action("权限清单", true) {
+            showPermissionDialog()
+        }, lpWeight(1f).apply { rightMargin = 8.dp })
+        br.addView(action("立即采样", false) {
+            ChargeEngine.sample("手动")
+            Toast.makeText(this, "已触发一次采样，稍后刷新查看", Toast.LENGTH_SHORT).show()
+            handler.postDelayed({ refreshAll() }, 5000)
+        }, lpWeight(1f))
+        c1.addView(br)
+        page.addView(c1)
+
+        val c2 = card()
+        c2.addView(label("车辆参数", 15f, TEXT, bold = true))
+        c2.addView(label("电池容量用于按充电前后电量差估算充电度数（2026款海狮05 DM-i 领航版为 26.628 kWh）",
+            12f, SUB).apply { setPadding(0, 6.dp, 0, 10.dp) })
+        val cap = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        cap.addView(label("容量 (kWh)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
+        val capEdit = EditText(this).apply {
+            setText(ChargeStore.capacityKwh().toString())
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 14f
+            setTextColor(TEXT)
+            setPadding(10.dp, 6.dp, 10.dp, 6.dp)
+            background = round(SOFT, 10f)
+        }
+        capacityEdit = capEdit
+        cap.addView(capEdit, LinearLayout.LayoutParams(120.dp, ViewGroup.LayoutParams.WRAP_CONTENT))
+        cap.addView(action("保存", true) {
+            val v = capacityEdit?.text?.toString()?.toDoubleOrNull()
+            if (v != null && v > 0.1 && v < 200) {
+                ChargeStore.setCapacityKwh(v)
+                Toast.makeText(this, "已保存电池容量：$v kWh", Toast.LENGTH_SHORT).show()
+                render()
+            } else {
+                Toast.makeText(this, "请输入 0.1 ~ 200 之间的容量", Toast.LENGTH_SHORT).show()
+            }
+        }, lpWrap().apply { leftMargin = 8.dp })
+        c2.addView(cap)
+        page.addView(c2)
+
+        val cp = card()
+        cp.addView(label("字段预设", 15f, TEXT, bold = true))
+        val configured = PresetManager.FIELDS.keys.count { PresetManager.list(it).isNotEmpty() }
+        val presetSummary = if (configured == 0) "尚未配置预设" else "已配置 $configured 个字段的预设"
+        cp.addView(label("给场所、电量、度数、里程、费用、备注等字段设置常用值；填记录时可选预设，也可手动输入。$presetSummary",
+            12f, SUB).apply { setPadding(0, 6.dp, 0, 10.dp) })
+        cp.addView(action("管理预设值", true) { showPresetManager() }, lpWrap())
+        page.addView(cp)
+
+        val cj = card()
+        cj.addView(label("坚果云同步（WebDAV）", 15f, TEXT, bold = true))
+        val jcfg = JianguoyunConfig.get()
+        val jStatus = when {
+            !jcfg.isReady -> "未配置"
+            jcfg.lastSyncAt > 0L ->
+                "已配置：${jcfg.account} · 上次 ${ChargeStore.fmt("MM-dd HH:mm").format(Date(jcfg.lastSyncAt))}"
+            else -> "已配置：${jcfg.account}"
+        }
+        cj.addView(label(jStatus, 13f, if (jcfg.isReady) GREEN else SUB)
+            .apply { setPadding(0, 8.dp, 0, 6.dp) })
+        cj.addView(label(
+            "在坚果云网页版「安全选项 → 第三方应用管理」生成应用密码。配置后：打开 App 自动刷新车况并与坚果云比对合并；" +
+                "充电记录有增删改时自动上传备份，无改动不上传；手动「覆盖云端」以本地为准直接覆盖、不合并；历史行程以车机为准，手机仅下载查看。",
+            12f, SUB
+        ).apply { setPadding(0, 0, 0, 10.dp) })
+        val jr1 = row()
+        jr1.addView(action(if (jcfg.isReady) "修改配置" else "配置坚果云", true, true) {
+            showJianguoyunConfig()
+        }, lpWeight(1f).apply { rightMargin = 8.dp })
+        jr1.addView(action("测试连接", false, true) {
+            webDav("测试坚果云连接", { cfg -> JianguoyunSync.test(cfg) })
+        }, lpWeight(1f))
+        cj.addView(jr1)
+        val jr2 = row().apply { setPadding(0, 8.dp, 0, 0) }
+        jr2.addView(action("覆盖云端", false, true) {
+            webDav("覆盖云端备份", { cfg ->
+                val ret = ChargeAutoSync.uploadManual(cfg)
+                "本地 ${ChargeStore.list(10000).size} 条已覆盖云端（未合并）· $ret"
+            }) { it }
+        }, lpWeight(1f).apply { rightMargin = 8.dp })
+        jr2.addView(action("下载合并", false, true) {
+            webDav("下载合并云端", { cfg ->
+                val (add, skip) = ChargeStore.mergeFromJson(JSONObject(JianguoyunSync.download(cfg)))
+                "下载合并完成：新增 $add 条，跳过重复 $skip 条"
+            })
+        }, lpWeight(1f))
+        cj.addView(jr2)
+        val jr3 = row().apply { setPadding(0, 8.dp, 0, 0) }
+        jr3.addView(action("立即同步行程", false, true) { syncCarTrips(true) }, lpWeight(1f))
+        cj.addView(jr3)
+        if (jcfg.lastSyncMsg.isNotEmpty()) {
+            cj.addView(label("上次结果：${jcfg.lastSyncMsg}", 11.5f, SUB)
+                .apply { setPadding(0, 8.dp, 0, 0) })
+        }
+        page.addView(cj)
+
+        val c3 = card()
+        c3.addView(label("云端授权", 15f, TEXT, bold = true))
+        val vin = CredentialManager.get(CredentialManager.BLE_WATCH_VIN, "")
+        val masked = if (vin.length >= 10) "${vin.take(6)}****${vin.takeLast(4)}" else vin
+        c3.addView(label(
+            when {
+                WatchCloud.isLoginLost() -> "登录失效，请重新扫码授权"
+                WatchCloud.hasSession() -> "已授权车辆 VIN：$masked"
+                else -> "未授权"
+            }, 13f, if (WatchCloud.isLoginLost()) RED else TEXT
+        ).apply { setPadding(0, 8.dp, 0, 10.dp) })
+        val ar = row()
+        ar.addView(action("重新扫码", false) {
+            tab = TAB_STATUS
+            render()
+            startQr()
+        }, lpWeight(1f).apply { rightMargin = 8.dp })
+        ar.addView(action("清空充电记录", false) {
+            AlertDialog.Builder(this)
+                .setTitle("清空充电记录")
+                .setMessage("将删除本机所有充电明细与采样事件，且不可恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认清空") { _, _ ->
+                    ChargeStore.clearRecords()
+                    Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show()
+                    render()
+                }.show()
+        }, lpWeight(1f))
+        c3.addView(ar)
+        page.addView(c3)
+
+        val c4 = card()
+        val dr = row()
+        dr.addView(label("诊断与日志", 14f, TEXT, bold = true), lpWeight(1f))
+        dr.addView(action(if (showDiag) "收起" else "展开", false, true) {
+            showDiag = !showDiag
+            render()
+        }, lpWrap())
+        c4.addView(dr)
+        if (showDiag) {
+            val tools = row().apply { setPadding(0, 10.dp, 0, 8.dp) }
+            tools.addView(action("加密通道自检", false, true) {
+                val self = WatchChan.selftest(this)
+                diagText = if (self.isEmpty()) "加密通道自检：全部通过" else "加密通道自检失败：\n$self"
+                render()
+            }, lpWeight(1f).apply { rightMargin = 6.dp })
+            tools.addView(action("采样事件", false, true) {
+                val ev = ChargeStore.events(40)
+                diagText = if (ev.isEmpty()) "(暂无事件)" else ev.joinToString("\n") { it.second }
+                render()
+            }, lpWeight(1f).apply { rightMargin = 6.dp })
+            tools.addView(action("运行日志", false, true) {
+                val live = AppLog.text()
+                diagText = live.ifBlank { "(暂无日志)" }
+                render()
+            }, lpWeight(1f))
+            c4.addView(tools)
+            if (diagText.isNotEmpty()) {
+                c4.addView(scrollText(diagText, 11f, SUB))
+            }
+        }
+        page.addView(c4)
+
+        val c5 = card()
+        val about = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val icon = ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) }
+        icon.layoutParams = LinearLayout.LayoutParams(44.dp, 44.dp).apply { rightMargin = 12.dp }
+        val (verName, verCode) = appVersion()
+        val aboutCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        aboutCol.addView(label("比亚迪用车助手", 15f, TEXT, bold = true))
+        aboutCol.addView(label("版本 v$verName · 正式版", 12f, SUB).apply { setPadding(0, 3.dp, 0, 0) })
+        about.addView(icon)
+        about.addView(aboutCol, lpWeight(1f))
+        c5.addView(about)
+        listOf("版本号" to "v$verName", "版本代码" to verCode.toString(), "应用包名" to packageName)
+            .forEach { (k, v) ->
+                val lr = row().apply { setPadding(0, 8.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+                lr.addView(label(k, 12.5f, SUB), lpWeight(1f).apply { rightMargin = 10.dp })
+                lr.addView(label(v, 12.5f, TEXT, bold = true).apply { gravity = Gravity.END }, lpWrap())
+                c5.addView(lr)
+            }
+        c5.addView(label(
+            "自动记录每次充电的起止电量、时长与度数，查看实时车况与历史行程，并支持坚果云备份与同步。\n\n" +
+                "充电起止电量优先取官方充电通知；实时车况、远程控制与充电状态均走比亚迪云端扫码授权。\n\n" +
+                "非比亚迪官方应用，仅供个人车辆数据记录使用。",
+            12f, SUB
+        ).apply { setPadding(0, 12.dp, 0, 2.dp) })
+        page.addView(c5)
+    }
+
+    private fun appVersion(): Pair<String, Long> {
+        val pi = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+        val name = pi?.versionName ?: "—"
+        val code = if (Build.VERSION.SDK_INT >= 28) {
+            pi?.longVersionCode ?: 0L
+        } else {
+            @Suppress("DEPRECATION")
+            pi?.versionCode?.toLong() ?: 0L
+        }
+        return name to code
+    }
+
+    // ────────────────────────── 数据与交互 ──────────────────────────
+
+    private fun refreshAll() {
+        briefJson = ChargeStore.lastSnapshot() ?: briefJson
+        render()
+    }
+
+    private fun showJianguoyunConfig() {
+        val cfg = JianguoyunConfig.get()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20.dp, 12.dp, 20.dp, 4.dp)
+        }
+        fun field(hint: String, value: String, password: Boolean = false): EditText =
+            EditText(this).apply {
+                setHint(hint)
+                setText(value)
+                textSize = 14f
+                setTextColor(TEXT)
+                setHintTextColor(SUB)
+                inputType = if (password)
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else InputType.TYPE_CLASS_TEXT
+                setPadding(10.dp, 8.dp, 10.dp, 8.dp)
+                background = round(SOFT, 10f)
+                box.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = 8.dp })
+            }
+        val serverEt = field("服务器地址（默认坚果云）", cfg.server)
+        val accountEt = field("坚果云账号（邮箱）", cfg.account)
+        val passEt = field("应用密码", cfg.password, password = true)
+        val pathEt = field("保存路径", cfg.remotePath)
+        box.addView(label(
+            "应用密码在坚果云网页版「安全选项 → 第三方应用管理」中生成，不是登录密码；只保存在本机。",
+            11.5f, SUB
+        ).apply { setPadding(0, 10.dp, 0, 4.dp) })
+
+        AlertDialog.Builder(this)
+            .setTitle("坚果云 WebDAV 配置")
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存") { _, _ ->
+                JianguoyunConfig.save(
+                    serverEt.text.toString(),
+                    accountEt.text.toString(),
+                    passEt.text.toString(),
+                    pathEt.text.toString()
+                )
+                Toast.makeText(this, "坚果云配置已保存", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            .show()
+    }
+
+    /** 后台执行坚果云 WebDAV 操作，统一显示进度并弹出结果通知。 */
+    private fun webDav(
+        label: String,
+        task: (JianguoyunConfig.Config) -> String,
+        decorate: (String) -> String = { it }
+    ) {
+        val cfg = JianguoyunConfig.get()
+        if (!cfg.isReady) {
+            Toast.makeText(this, "请先配置坚果云账号与应用密码", Toast.LENGTH_SHORT).show()
+            showJianguoyunConfig()
+            return
+        }
+        val netId = beginNet(label)
+        render()
+        CoroutineScope(Dispatchers.IO).launch {
+            val msg = try {
+                val result = decorate(task(cfg))
+                JianguoyunConfig.setLastSync(result)
+                AppLog.add("[坚果云] $result")
+                result
+            } catch (t: Throwable) {
+                val err = "坚果云失败：${t.message ?: t.javaClass.simpleName}"
+                AppLog.add("[坚果云] $err")
+                err
+            }
+            runOnUiThread {
+                endNet(netId)
+                tripRows = CarTripStore.load()
+                val ok = !msg.contains("失败") && !msg.contains("异常")
+                netToast(if (ok) "$label 完成" else "$label 失败", msg, ok)
+                render()
+            }
+        }
+    }
+
+    private fun startQr() {
+        tab = TAB_STATUS
+        qrMsg = "正在初始化加密通道与二维码…"
+        qrNetId = beginNet("扫码授权")
+        render()
+        WatchQrService.start(this) { ev ->
+            runOnUiThread {
+                qrMsg = ev.message
+                when (ev.stage) {
+                    "init" -> stepNet(qrNetId, "初始化扫码通道")
+                    "qr" -> {
+                        lastQr = ev.qr
+                        qrMsg = "请用「比亚迪官方 App」扫码并点确认（${ev.round} 轮有效）"
+                        stepNet(qrNetId, "等待扫码确认（第 ${ev.round} 轮）")
+                    }
+                    "ok" -> {
+                        lastQr = null
+                        ChargeEngine.sample("扫码授权完成")
+                        briefJson = ChargeStore.lastSnapshot()
+                        endNet(qrNetId)
+                        netToast("扫码授权成功", "云端车辆通道已授权，可以刷新车况与远程控制", true)
+                    }
+                    "fail" -> {
+                        lastQr = null
+                        endNet(qrNetId)
+                        netToast("扫码授权失败", ev.message, false)
+                    }
+                }
+                render()
+            }
+        }
+    }
+
+    /** silent=true 用于启动自动刷新：未授权/失败静默跳过，不弹提示。 */
+    private fun readBrief(silent: Boolean = false) {
+        if (silent && (!WatchCloud.hasSession() || WatchCloud.isLoginLost())) return
+        val netId = beginNet(if (silent) "启动自动刷新车况" else "刷新车况")
+        if (!silent) {
+            briefLoading = true
+            briefMsg = "正在向云端请求实时车况…"
+            render()
+        }
+        val trigger = if (silent) "启动读车况" else "手动读车况"
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val data = withContext(Dispatchers.IO) { WatchCloud.brief() }
+                briefJson = data
+                // 手动刷新无条件以云端为准；启动静默刷新仅在云端快照更新时解除本地控制态
+                val cloudMs = data.optLong("time", 0L) * 1000L
+                if (!silent || (ctrlOverride != null && cloudMs > ctrlOverrideAt + 1000L)) {
+                    ctrlOverride = null
+                    ctrlOverrideAt = 0L
+                    ChargeStore.clearCtrlOverride()
+                }
+                briefMsg = "读取成功"
+                ChargeEngine.handleSnapshot(data, trigger)
+                qrMsg = ""
+                val soc = num(data, "elecPercent")?.toInt()
+                val odo = fmtKm(num(data, "totalMileage"))
+                netToast("车况刷新成功",
+                    "电量 ${soc?.let { "$it%" } ?: "--"} · 总里程 $odo km · 云端时间 ${cloudTimeText(data)}",
+                    true, !silent)
+            } catch (t: Throwable) {
+                val msg = when (t) {
+                    is WatchApiError -> t.message.orEmpty()
+                    else -> "${t.javaClass.simpleName}: ${t.message}"
+                }
+                if (silent) {
+                    AppLog.add("[车况] 启动自动刷新未成功：$msg")
+                } else {
+                    briefMsg = "读取失败：$msg"
+                }
+                netToast("车况刷新失败", msg, false)
+            } finally {
+                endNet(netId)
+                briefLoading = false
+                render()
+            }
+        }
+    }
+
+    /** 二次确认弹窗：与行程详情同款白卡风格，避免误触下发车辆指令。 */
+    private fun confirmControl(cmd: WatchControl.Cmd) {
+        if (!WatchControl.ready()) {
+            Toast.makeText(this, "请先扫码授权", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ui = ctrlUi(cmd)
+        val iconRes = ui.icon
+        val detail = ui.detail
+        val winSwitch = cmd == WatchControl.Cmd.CLOSEWINDOW || cmd == WatchControl.Cmd.DOWNWINDOW
+        val tip = "指令经比亚迪云端下发，本通道不返回执行终态，结果显示「已下发」。" + ui.tip +
+            if (winSwitch) " 下方可随时在「关车窗」与「车窗透气」间改选。" else ""
+
+        val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
+        val c = card().apply {
+            setPadding(20.dp, 20.dp, 20.dp, 20.dp)
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
+        }
+
+        // 标题行：指令图标 + 标题 + 关闭
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val iconBox = LinearLayout(this).apply {
+            background = round(TINT, 10f)
+            setPadding(9.dp, 9.dp, 9.dp, 9.dp)
+        }
+        iconBox.addView(ImageView(this).apply {
+            setImageResource(iconRes)
+            drawable?.setTint(ACCENT)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }, LinearLayout.LayoutParams(22.dp, 22.dp))
+        head.addView(iconBox, lpWrap().apply { rightMargin = 12.dp })
+        head.addView(label("确认${cmd.title}？", 18f, TEXT, bold = true), lpWeight(1f))
+        head.addView(ghost("✕", SUB) { dialog.dismiss() }, lpWrap())
+        c.addView(head)
+        c.addView(divider())
+
+        c.addView(label(detail, 13.5f, TEXT).apply { setLineSpacing(0f, 1.35f) })
+        c.addView(label(tip, 11.5f, SUB).apply {
+            background = round(SOFT, 10f)
+            setPadding(12.dp, 10.dp, 12.dp, 10.dp)
+            setLineSpacing(0f, 1.3f)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = 14.dp })
+
+        // 底部按钮：车窗给「关车窗 / 车窗透气」二选一（当前卡片推荐的动作高亮），其余为取消 / 确认下发
+        fun dlgBtn(text: String, primary: Boolean, click: (View) -> Unit): TextView =
+            label(text, 13f, if (primary) Color.WHITE else TEXT, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(8.dp, 11.dp, 8.dp, 11.dp)
+                background = round(if (primary) ACCENT else SOFT, 10f)
+                setOnClickListener(click)
+            }
+        val btns = row().apply { setPadding(0, 18.dp, 0, 0) }
+        if (winSwitch) {
+            btns.weightSum = 3f
+            btns.addView(dlgBtn("取消", false) { dialog.dismiss() },
+                lpWeight(1f).apply { rightMargin = 6.dp })
+            btns.addView(dlgBtn("关车窗", cmd == WatchControl.Cmd.CLOSEWINDOW) {
+                dialog.dismiss()
+                runControl(WatchControl.Cmd.CLOSEWINDOW)
+            }, lpWeight(1f).apply { rightMargin = 6.dp })
+            btns.addView(dlgBtn("车窗透气", cmd == WatchControl.Cmd.DOWNWINDOW) {
+                dialog.dismiss()
+                runControl(WatchControl.Cmd.DOWNWINDOW)
+            }, lpWeight(1f))
+        } else {
+            btns.addView(dlgBtn("取消", false) { dialog.dismiss() },
+                lpWeight(1f).apply { rightMargin = 10.dp })
+            btns.addView(dlgBtn("确认下发", true) {
+                dialog.dismiss()
+                runControl(cmd)
+            }, lpWeight(1f))
+        }
+        c.addView(btns)
+
+        val cardWidth = minOf(
+            maxOf(resources.displayMetrics.widthPixels - 72.dp, 240.dp),
+            380.dp
+        )
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(24.dp, 24.dp, 24.dp, 24.dp)
+            addView(c, LinearLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val sv = ScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(inner)
+        }
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
+            addView(sv, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        dialog.setContentView(outer)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(MATCH_PARENT, MATCH_PARENT)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.5f)
+        }
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.show()
+    }
+
+    private fun runControl(cmd: WatchControl.Cmd) {
+        if (ctrlBusy != null) return
+        val sentAt = System.currentTimeMillis()
+        ctrlBusy = cmd
+        ctrlMsg = "正在下发「${cmd.title}」…"
+        val netId = beginNet("下发${cmd.title}")
+        render()
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val r = withContext(Dispatchers.IO) { WatchControl.send(cmd) }
+                if (r.ok && cmd != WatchControl.Cmd.LOCK) {
+                    // 合并写入本地状态覆盖，避免连续下发互相覆盖；下发后短暂冷却防连点发反指令
+                    val at = System.currentTimeMillis()
+                    val patch = JSONObject(ctrlOverride?.toString() ?: "{}")
+                    when (cmd) {
+                        WatchControl.Cmd.OFF -> patch.put("powerGear", 1)
+                        WatchControl.Cmd.OPENTRUNK -> patch.put("trunkLid", 1)
+                        WatchControl.Cmd.CLOSETRUNK -> patch.put("trunkLid", 0)
+                        WatchControl.Cmd.CLOSEWINDOW -> {
+                            patch.put("leftFrontWindow", 1)
+                            patch.put("rightFrontWindow", 1)
+                            patch.put("leftRearWindow", 1)
+                            patch.put("rightRearWindow", 1)
+                        }
+                        WatchControl.Cmd.DOWNWINDOW -> {
+                            patch.put("leftFrontWindow", "5")
+                            patch.put("rightFrontWindow", "5")
+                            patch.put("leftRearWindow", "5")
+                            patch.put("rightRearWindow", "5")
+                        }
+                        else -> Unit
+                    }
+                    if (patch.length() > 0) {
+                        ctrlOverrideAt = at
+                        ctrlOverride = patch
+                        ChargeStore.saveCtrlOverride(patch, at)
+                    }
+                    ctrlCooldownUntil = at + CTRL_COOLDOWN_MS
+                    ctrlMsg = r.detail + if (patch.length() > 0)
+                        " · 已记住本地状态，刷新车况后以云端为准" else ""
+                } else {
+                    ctrlMsg = r.detail
+                }
+                if (!(r.ok && cmd == WatchControl.Cmd.LOCK)) ctrlBusy = null
+                render()
+                if (r.ok && cmd == WatchControl.Cmd.LOCK) {
+                    ctrlMsg = "锁车已下发，正在拉车况复核…"
+                    stepNet(netId, "锁车后复核车况")
+                    render()
+                    // 复核期间保持卡片禁用，防止连点；复核约 1~5 秒，锁好立即返回
+                    val locked = withContext(Dispatchers.IO) { WatchControl.verifyLock(sentAt) }
+                    ctrlMsg = when (locked) {
+                        true -> "锁车已下发 · 车况复核：已上锁"
+                        false -> "锁车已下发 · 车况复核：未看到上锁，请确认车辆状态"
+                        null -> "锁车已下发 · 未取得车况判据，请留意车辆状态"
+                    }
+                    netToast("锁车已下发", ctrlMsg, locked != false)
+                } else {
+                    netToast(if (r.ok) "${cmd.title}已下发" else "${cmd.title}下发失败",
+                        ctrlMsg, r.ok)
+                }
+                render()
+                val remain = ctrlCooldownUntil - System.currentTimeMillis()
+                if (remain > 0) {
+                    delay(remain)
+                    render()
+                }
+            } catch (t: Throwable) {
+                ctrlMsg = "${cmd.title}异常：${t.message}"
+                netToast("${cmd.title}下发异常", ctrlMsg, false)
+                render()
+            } finally {
+                endNet(netId)
+                ctrlBusy = null
+                render()
+            }
+        }
+    }
+
+    private fun chargingOf(d: JSONObject?): Boolean = intOf(d, "chargeState") == 1
+
+    private fun cloudTimeText(d: JSONObject?): String {
+        val sec = num(d, "time")?.toLong() ?: 0L
+        return if (sec > 0) ChargeStore.fmt("yyyy-MM-dd HH:mm:ss").format(Date(sec * 1000L)) else "--"
+    }
+
+    private fun isMeaningful(v: Any?): Boolean {
+        if (v == null) return false
+        val s = v.toString().trim()
+        if (s.isEmpty() || s.equals("null", true)) return false
+        val n = s.toDoubleOrNull() ?: return true
+        return n != -999.0 && n != -1.0
+    }
+
+    private fun effectiveGroups(
+        d: JSONObject,
+        skipGroups: Set<String> = emptySet(),
+        skipLabels: Set<String> = emptySet()
+    ): List<Pair<String, List<Pair<String, String>>>> {
+        val bucket = LinkedHashMap<String, MutableList<Pair<String, String>>>()
+        for (g in GROUPS) bucket[g] = ArrayList()
+        val keys = ArrayList<String>()
+        val it = d.keys()
+        while (it.hasNext()) keys.add(it.next())
+        val ordered = keys.sortedWith(
+            compareBy<String> { val i = PRIORITY.indexOf(it); if (i < 0) 1000 else i }.thenBy { it }
+        )
+        for (k in ordered) {
+            if (k == "chargeGunConnectStatus" && d.has("chargeGunConnectStatusRaw")) continue
+            val mapped = LABELS[k] ?: continue
+            val v = d.opt(k)
+            if (!isMeaningful(v)) continue
+            val group = mapped.first
+            val label = mapped.second
+            if (group in skipGroups || label in skipLabels) continue
+            if (group == "告警与油液") {
+                val n = v?.toString()?.trim()?.toDoubleOrNull()
+                if (n == 0.0) continue
+                bucket[group]!!.add(label to "异常/告警 ($v)")
+                continue
+            }
+            bucket[group]!!.add(label to formatField(k, v))
+        }
+        return GROUPS.map { it to bucket[it]!!.toList() }
+    }
+
+    private fun formatField(k: String, v: Any?): String {
+        val s = v?.toString()?.trim().orEmpty()
+        return when (k) {
+            "time" -> cloudTimeText(briefJson)
+            "chargeState" -> when (s) {
+                "1" -> "充电中 (1)"
+                "0" -> "未充电 (0)"
+                "15" -> "未充电 / 待机 (15)"
+                else -> s
+            }
+            "chargeGunConnectStatus", "chargeGunConnectStatusRaw" -> when (s) {
+                "1" -> "已插枪 (1)"
+                "0" -> "未插枪 (0)"
+                else -> s
+            }
+            "bookingChargeState" -> if (s == "1") "已开启 (1)" else if (s == "0") "未开启 (0)" else s
+            "onlineStatus" -> if (s == "1") "在线 (1)" else s
+            "powerGear" -> if (s == "1") "熄火 (1)" else s
+            "leftFrontTireStatus", "rightFrontTireStatus", "leftRearTireStatus", "rightRearTireStatus" ->
+                if (s == "0") "正常 (0)" else s
+            "leftFrontDoor", "rightFrontDoor", "leftRearDoor", "rightRearDoor",
+            "trunkLid" -> if (s == "0") "关闭 (0)" else s
+            "leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock" ->
+                if (s == "2") "已上锁 (2)" else s
+            "leftFrontWindow", "rightFrontWindow", "leftRearWindow", "rightRearWindow" ->
+                if (s == "1") "已关闭 (1)" else s
+            else -> s
+        }
+    }
+
+    private fun num(d: JSONObject?, vararg keys: String): Double? {
+        if (d == null) return null
+        for (k in keys) {
+            val v = d.opt(k) ?: continue
+            val n = when (v) {
+                is Number -> v.toDouble()
+                is String -> v.trim().toDoubleOrNull()
+                else -> null
+            }
+            if (n != null && n.isFinite()) return n
+        }
+        return null
+    }
+
+    private fun intOf(d: JSONObject?, vararg keys: String): Int? {
+        if (d == null) return null
+        for (k in keys) {
+            val v = d.opt(k) ?: continue
+            val n = when (v) {
+                is Number -> v.toInt()
+                is String -> v.trim().toIntOrNull()
+                else -> null
+            }
+            if (n != null) return n
+        }
+        return null
+    }
+
+    private fun durationText(min: Double): String {
+        val total = min.toInt()
+        val h = total / 60
+        val m = total % 60
+        return if (h > 0) "$h 小时 $m 分" else "$m 分钟"
+    }
+
+    private fun qrSizePx(): Int {
+        val dm = resources.displayMetrics
+        val short = minOf(dm.widthPixels, dm.heightPixels)
+        val ratio = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 0.62f else 0.72f
+        return (short * ratio).toInt().coerceIn(200, 440)
+    }
+
+    // ────────────────────────── 基础控件 ──────────────────────────
+
+    private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
+
+    private fun round(fill: Int, radius: Float, stroke: Int = Color.TRANSPARENT): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = radius * resources.displayMetrics.density
+            if (stroke != Color.TRANSPARENT) setStroke(1.dp, stroke)
+        }
+
+    /** 柔和投影 + 纯白圆角卡，接近原生分组列表的轻盈质感。 */
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val shadow = round(SHADOW, 16f)
+        val front = round(CARD, 16f)
+        background = android.graphics.drawable.LayerDrawable(arrayOf(shadow, front)).apply {
+            setLayerInset(1, 0, 0, 0, 2.dp)
+        }
+        setPadding(16.dp, 16.dp, 16.dp, 18.dp)
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = 12.dp
+        }
+    }
+
+    private fun row(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+    private fun lpWrap() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+    private fun lpWeight(w: Float) = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w)
+
+    private fun label(s: String, size: Float, color: Int, bold: Boolean = false): TextView = TextView(this).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(null, Typeface.BOLD)
+    }
+
+    private fun kvCol(k: String, v: String, valueSize: Float = 14f, valueColor: Int = TEXT): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(k, 11f, SUB))
+            addView(label(v, valueSize, valueColor, bold = true).apply { setPadding(0, 3.dp, 0, 0) })
+        }
+
+    private fun divider(): View = View(this).apply {
+        setBackgroundColor(LINE)
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp).apply {
+            topMargin = 10.dp
+            bottomMargin = 10.dp
+        }
+    }
+
+    /** 无边框文字按钮，克制、干净。 */
+    private fun ghost(text: String, color: Int = ACCENT, click: (View) -> Unit): TextView =
+        label(text, 12.5f, color, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(8.dp, 5.dp, 8.dp, 5.dp)
+            setOnClickListener(click)
+        }
+
+    private fun action(text: String, primary: Boolean, small: Boolean = false, click: (View) -> Unit): TextView =
+        label(text, if (small) 12.5f else 13.5f, if (primary) Color.WHITE else ACCENT, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(if (small) 14.dp else 14.dp, if (small) 8.dp else 10.dp,
+                if (small) 14.dp else 14.dp, if (small) 8.dp else 10.dp)
+            background = when {
+                primary -> round(ACCENT, 10f)
+                small -> null
+                else -> round(TINT, 10f)
+            }
+            setOnClickListener(click)
+        }
+
+    private fun scrollText(s: String, size: Float, color: Int): TextView = TextView(this).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
+        setTextIsSelectable(true)
+        movementMethod = ScrollingMovementMethod()
+        setBackgroundColor(SOFT)
+        setPadding(10.dp, 8.dp, 10.dp, 8.dp)
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 220.dp).apply { topMargin = 8.dp }
+    }
+}

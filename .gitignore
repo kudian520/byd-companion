@@ -1,0 +1,46 @@
+# Gradle / Android build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local SDK paths & signing secrets (NEVER commit)
+local.properties
+*.jks
+*.keystore
+*.jks.*
+keystore.properties
+signing.properties
+*.pem
+*.key
+
+# Private key material & machine-specific build scripts (NEVER commit)
+wb_keys.json
+wbsk_tables.json
+build_release.bat
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# WorkBuddy data, backups, temp files
+.workbuddy/
+*.zip
+*.log
+_shot*.png
+_fake_probe.xml
+
+# Python cache
+__pycache__/
+*.pyc
