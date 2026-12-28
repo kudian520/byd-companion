@@ -10,6 +10,12 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.widget.ProgressBar;
+import android.widget.Toast;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -22,11 +28,13 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 车机行程同步 · 正式界面。
@@ -46,6 +54,7 @@ public class MainActivity extends Activity {
     private static final int PAGE_TRIPS = 0;
     private static final int PAGE_SETUP = 1;
     private static final int PAGE_SIZE = 25;
+    private static boolean coldStartUpdateChecked = false;
 
     private static final int BG = Color.rgb(242, 242, 247);
     private static final int CARD = Color.WHITE;
@@ -67,6 +76,16 @@ public class MainActivity extends Activity {
     private LinearLayout tripList;
     private Button moreBtn;
     private View scrollTrips, scrollSetup;
+    private TextView updateInfoText, updateBodyText;
+    private View updateDot;
+    private ProgressBar updateProgressBar;
+    private LinearLayout updateBtnRow;
+    private AppUpdater.Release updateRelease;
+    private String updateState = "idle";
+    private String updateError = "";
+    private long updateCur, updateTotal;
+    private final AtomicBoolean updateCanceled = new AtomicBoolean(false);
+    private boolean updateQuietChecked = false;
     private List<TripRecord> cachedTrips = new java.util.ArrayList<>();
     private int shownCount = PAGE_SIZE;
 
@@ -80,6 +99,8 @@ public class MainActivity extends Activity {
             return;
         }
         buildUi();
+        updateQuietChecked = true;
+        scheduleColdStartUpdateCheck();
         refreshStatus();
         WebDavSync.Config cfg = WebDavSync.load(this);
         if (cfg.isReady() && TextUtils.isEmpty(AutostartState.getSyncResult(this))) {
@@ -257,6 +278,357 @@ public class MainActivity extends Activity {
         return pi == null ? 0 : pi.versionCode;
     }
 
+    // ────────────────────────── 关于页 · 在线更新 ──────────────────────────
+
+    private void buildUpdateBox(LinearLayout aboutBox) {
+        LinearLayout head = row();
+        head.setPadding(0, dp(14), 0, 0);
+        head.addView(label("在线更新", 13.5f, TEXT, true));
+        updateDot = new View(this);
+        updateDot.setBackground(round(RED, 4f));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.leftMargin = dp(6);
+        head.addView(updateDot, dotLp);
+        aboutBox.addView(head);
+
+        updateInfoText = label("", 12f, SUB, false);
+        updateInfoText.setPadding(0, dp(6), 0, 0);
+        aboutBox.addView(updateInfoText);
+
+        final ScrollView bodyScroll = new ScrollView(this);
+        bodyScroll.setBackgroundColor(SOFT);
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(120));
+        bodyLp.topMargin = dp(8);
+        bodyScroll.setLayoutParams(bodyLp);
+        updateBodyText = label("", 11.5f, SUB, false);
+        updateBodyText.setPadding(dp(10), dp(8), dp(10), dp(8));
+        bodyScroll.addView(updateBodyText);
+        aboutBox.addView(bodyScroll);
+        bodyScroll.setVisibility(View.GONE);
+        bodyScroll.setTag("bodyScroll");
+
+        updateProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        pbLp.topMargin = dp(8);
+        updateProgressBar.setLayoutParams(pbLp);
+        aboutBox.addView(updateProgressBar);
+        updateProgressBar.setVisibility(View.GONE);
+
+        updateBtnRow = new LinearLayout(this);
+        updateBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        aboutBox.addView(updateBtnRow);
+        renderUpdate();
+    }
+
+    private String fmtSize(long bytes) {
+        if (bytes <= 0) return "--";
+        if (bytes < 1024 * 1024) return (bytes / 1024) + " KB";
+        return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    /** 根据本地更新状态刷新关于页的更新区与按钮。 */
+    private void renderUpdate() {
+        if (updateInfoText == null) return;
+        boolean hasNotice = updateRelease != null && !"latest".equals(updateState);
+        updateDot.setVisibility(hasNotice ? View.VISIBLE : View.GONE);
+
+        ScrollView bodyScroll = null;
+        View parent = updateBodyText == null ? null : (View) updateBodyText.getParent();
+        if (parent instanceof ScrollView) bodyScroll = (ScrollView) parent;
+
+        String text;
+        int color = SUB;
+        boolean bold = false;
+        switch (updateState) {
+            case "checking":
+                text = "正在检查最新版本…";
+                color = ACCENT;
+                break;
+            case "latest":
+                text = "当前已是最新版本";
+                break;
+            case "available":
+                text = "发现新版本：" + updateRelease.version +
+                        (updateRelease.size > 0 ? "（" + fmtSize(updateRelease.size) + "）" : "");
+                color = ACCENT;
+                bold = true;
+                break;
+            case "downloading": {
+                int pct = updateTotal > 0
+                        ? (int) Math.min(100, updateCur * 100 / updateTotal) : 0;
+                text = "正在下载 " + updateRelease.assetName + "… " + pct + "%（" +
+                        fmtSize(updateCur) + " / " + fmtSize(updateTotal) + "）";
+                color = ACCENT;
+                break;
+            }
+            case "error":
+                text = "更新失败：" + updateError;
+                color = RED;
+                break;
+            case "downloaded":
+                text = "安装包已下载，请在系统安装界面确认完成更新";
+                color = GREEN;
+                break;
+            case "waiting_install":
+                text = "需先允许安装未知应用：系统设置 → 应用 → 车机行程同步";
+                color = ORANGE;
+                break;
+            default:
+                text = "可检查云端是否有新版本";
+                break;
+        }
+        updateInfoText.setText(text);
+        updateInfoText.setTextColor(color);
+        updateInfoText.setTypeface(null, bold ? Typeface.BOLD : Typeface.NORMAL);
+
+        if (bodyScroll != null) {
+            boolean showBody = "available".equals(updateState) && updateRelease != null;
+            bodyScroll.setVisibility(showBody ? View.VISIBLE : View.GONE);
+            if (showBody) {
+                String body = updateRelease.body;
+                updateBodyText.setText(TextUtils.isEmpty(body) ? "（无更新说明）" : body.trim());
+            }
+        }
+        if ("downloading".equals(updateState)) {
+            updateProgressBar.setVisibility(View.VISIBLE);
+            if (updateTotal > 0) {
+                updateProgressBar.setIndeterminate(false);
+                updateProgressBar.setMax(100);
+                updateProgressBar.setProgress((int) Math.min(100, updateCur * 100 / updateTotal));
+            } else {
+                updateProgressBar.setIndeterminate(true);
+            }
+        } else {
+            updateProgressBar.setVisibility(View.GONE);
+        }
+
+        updateBtnRow.removeAllViews();
+        Button primary = null, secondary = null;
+        if ("downloading".equals(updateState)) {
+            primary = button("取消下载", false, this::cancelUpdateDownload);
+        } else if ("available".equals(updateState)) {
+            primary = button("下载并安装", true, this::downloadUpdate);
+            secondary = button("忽略此版本", false, this::ignoreUpdate);
+        } else if ("error".equals(updateState)) {
+            primary = button("重试", true, this::downloadUpdate);
+            secondary = button("检查更新", false, () -> checkUpdate(false));
+        } else if ("waiting_install".equals(updateState)) {
+            primary = button("去授权", true, () -> {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Throwable ignored) {
+                        startActivity(new Intent(Settings.ACTION_SETTINGS));
+                    }
+                }
+            });
+            secondary = button("重新安装", false, this::downloadUpdate);
+        } else if ("downloaded".equals(updateState)) {
+            primary = button("重新安装", true, this::downloadUpdate);
+            secondary = button("检查更新", false, () -> checkUpdate(false));
+        } else {
+            primary = button("检查更新", false, () -> checkUpdate(false));
+        }
+        if (primary != null) {
+            updateBtnRow.addView(primary, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        if (secondary != null) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.leftMargin = dp(8);
+            updateBtnRow.addView(secondary, lp);
+        }
+    }
+
+    private void checkUpdate(boolean quiet) {
+        if ("checking".equals(updateState) || "downloading".equals(updateState)) return;
+        updateState = "checking";
+        updateError = "";
+        if (!quiet) renderUpdate();
+        new Thread(() -> {
+            String fail = null;
+            AppUpdater.Release rel = null;
+            try {
+                rel = AppUpdater.check(this, quiet);
+            } catch (Throwable t) {
+                fail = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            }
+            final AppUpdater.Release found = rel;
+            final String err = fail;
+            runOnUiThread(() -> {
+                if (err != null) {
+                    if (!quiet) {
+                        updateState = "error";
+                        updateError = err;
+                        renderUpdate();
+                        Toast.makeText(this, "检查更新失败：" + err, Toast.LENGTH_LONG).show();
+                    } else {
+                        updateState = "idle";
+                        renderUpdate();
+                    }
+                } else if (found == null) {
+                    updateRelease = null;
+                    updateState = "latest";
+                    renderUpdate();
+                    if (!quiet) Toast.makeText(this, "当前已是最新版本", Toast.LENGTH_SHORT).show();
+                } else {
+                    updateRelease = found;
+                    updateState = "available";
+                    renderUpdate();
+                    if (!quiet) Toast.makeText(this, "发现新版本：" + found.version, Toast.LENGTH_SHORT).show();
+                }
+            });
+        }, "car-update-check").start();
+    }
+
+    private void downloadUpdate() {
+        if (updateRelease == null || "downloading".equals(updateState)) return;
+        updateCanceled.set(false);
+        updateCur = 0;
+        updateTotal = updateRelease.size;
+        updateState = "downloading";
+        updateError = "";
+        renderUpdate();
+        final AppUpdater.Release rel = updateRelease;
+        new Thread(() -> {
+            String fail = null;
+            File apk = null;
+            try {
+                apk = AppUpdater.download(this, rel, (cur, total) -> runOnUiThread(() -> {
+                    if (!"downloading".equals(updateState)) return;
+                    updateCur = cur;
+                    updateTotal = total;
+                    renderUpdate();
+                }), updateCanceled);
+            } catch (Throwable t) {
+                fail = (t instanceof InterruptedException && updateCanceled.get())
+                        ? "已取消下载"
+                        : (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            }
+            final String err = fail;
+            final File file = apk;
+            runOnUiThread(() -> {
+                if (err != null) {
+                    if (updateCanceled.get()) {
+                        updateState = "available";
+                    } else {
+                        updateState = "error";
+                        updateError = err;
+                        Toast.makeText(this, "下载失败：" + err, Toast.LENGTH_LONG).show();
+                    }
+                    renderUpdate();
+                    return;
+                }
+                boolean launched = AppUpdater.install(this, file);
+                if (launched) {
+                    AppUpdater.markIgnored(this, rel.tag);
+                    updateState = "downloaded";
+                    renderUpdate();
+                    Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
+                } else {
+                    updateState = "waiting_install";
+                    renderUpdate();
+                    Toast.makeText(this, "请先允许安装未知应用", Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "car-update-download").start();
+    }
+
+    private void cancelUpdateDownload() {
+        updateCanceled.set(true);
+    }
+
+    private void ignoreUpdate() {
+        if (updateRelease == null) return;
+        AppUpdater.markIgnored(this, updateRelease.tag);
+        updateState = "latest";
+        renderUpdate();
+        Toast.makeText(this, "已忽略版本 " + updateRelease.version, Toast.LENGTH_SHORT).show();
+    }
+
+    private void openRepoUrl() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.REPO_URL)));
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 冷启动延迟静默检查：整个进程仅一次，尊重忽略标记，失败静默不打扰。 */
+    private void scheduleColdStartUpdateCheck() {
+        if (coldStartUpdateChecked) return;
+        coldStartUpdateChecked = true;
+        new Handler(Looper.getMainLooper()).postDelayed(this::coldStartCheckUpdate, 2500L);
+    }
+
+    private void coldStartCheckUpdate() {
+        if ("checking".equals(updateState) || "downloading".equals(updateState)) return;
+        new Thread(() -> {
+            AppUpdater.Release rel = null;
+            boolean failed = false;
+            try {
+                rel = AppUpdater.check(this, true);
+            } catch (Throwable ignored) {
+                failed = true;
+            }
+            final AppUpdater.Release found = rel;
+            final boolean checkFailed = failed;
+            runOnUiThread(() -> {
+                if (checkFailed) {
+                    updateQuietChecked = false;
+                    return;
+                }
+                if ("checking".equals(updateState) || "downloading".equals(updateState)) return;
+                if (found == null) {
+                    updateState = "latest";
+                    renderUpdate();
+                    return;
+                }
+                updateRelease = found;
+                updateState = "available";
+                renderUpdate();
+                showColdStartUpdateDialog(found);
+            });
+        }, "car-cold-update-check").start();
+    }
+
+    /** 冷启动发现新版本弹窗：取消只关弹窗，不写忽略标记，下次冷启动仍会提示。 */
+    private void showColdStartUpdateDialog(AppUpdater.Release rel) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(4));
+        box.addView(label("发现新版本：" + rel.version, 15f, TEXT, true));
+        String body = rel.body == null || rel.body.trim().isEmpty() ? "（无更新说明）" : rel.body.trim();
+        ScrollView scroll = new ScrollView(this);
+        TextView bodyView = label(body, 12.5f, SUB, false);
+        bodyView.setPadding(0, dp(10), 0, dp(4));
+        scroll.addView(bodyView);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(180));
+        scrollLp.topMargin = dp(6);
+        box.addView(scroll, scrollLp);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).setCancelable(true).create();
+        box.addView(buttonRow(
+                button("取消", false, dlg::dismiss),
+                button("忽略此版本", false, () -> {
+                    dlg.dismiss();
+                    updateRelease = rel;
+                    ignoreUpdate();
+                }),
+                button("下载并安装", true, () -> {
+                    dlg.dismiss();
+                    updateRelease = rel;
+                    downloadUpdate();
+                })
+        ));
+        dlg.show();
+    }
+
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -379,7 +751,8 @@ public class MainActivity extends Activity {
         String[][] aboutRows = new String[][] {
                 {"版本号", "v" + appVersionName()},
                 {"版本代码", String.valueOf(appVersionCode())},
-                {"应用包名", getPackageName()}
+                {"应用包名", getPackageName()},
+                {"作者", "酷点"}
         };
         for (String[] kv : aboutRows) {
             LinearLayout lr = row();
@@ -393,10 +766,18 @@ public class MainActivity extends Activity {
             lr.addView(v);
             aboutBox.addView(lr);
         }
-        TextView aboutDesc = label("开机自启一次读取 MAXTRIQ 能耗库，按指纹比对后上传坚果云；无常驻服务与轮询。非比亚迪官方应用，仅供个人车辆数据记录使用。",
+        TextView repoLabel = label("仓库地址", 12f, SUB, false);
+        repoLabel.setPadding(0, dp(7), 0, 0);
+        aboutBox.addView(repoLabel);
+        TextView repoLink = label(AppUpdater.REPO_URL, 11.5f, ACCENT, false);
+        repoLink.setPadding(0, dp(2), 0, 0);
+        repoLink.setOnClickListener(v -> openRepoUrl());
+        aboutBox.addView(repoLink);
+        TextView aboutDesc = label("开机自启一次读取车机能耗库，按指纹比对后上传坚果云；无常驻服务与轮询。非比亚迪官方应用，仅供个人车辆数据记录使用。",
                 11.5f, SUB, false);
         aboutDesc.setPadding(0, dp(10), 0, 0);
         aboutBox.addView(aboutDesc);
+        buildUpdateBox(aboutBox);
 
         LinearLayout stateBox = card("同步状态", null);
         statusView = label("", 12.5f, SUB, false);
@@ -519,6 +900,11 @@ public class MainActivity extends Activity {
         tabTrips.setBackground(trips ? round(CARD, 9f) : null);
         tabSetup.setTextColor(trips ? SUB : TEXT);
         tabSetup.setBackground(trips ? null : round(CARD, 9f));
+        // 首次进入设置页时静默检查一次更新（参考 LX-N-MUSIC-PLUS 关于页逻辑）
+        if (!trips && !updateQuietChecked) {
+            updateQuietChecked = true;
+            checkUpdate(true);
+        }
     }
 
     private TextView outputBox(LinearLayout parent) {
