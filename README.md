@@ -18,7 +18,7 @@
 - **网络反馈**：顶部进度条 + 应用内 Toast 提示，不使用状态栏通知。
 
 ### 车机端
-- 开机自启一次，只读 MAXTRIQ 能耗数据库（`/storage/emulated/0/energydata/EC_database.db` 等路径），不修改车机数据。
+- 开机自启一次，只读车机能耗数据库（`/storage/emulated/0/energydata/EC_database.db` 等路径），不修改车机数据。
 - 规范化 JSON 指纹比对，仅在数据变化时 PUT 到坚果云 `BydCompanion/car_trips.json`。
 - 设置页含「关于 / 版本号」卡，便于确认更新是否成功。
 
