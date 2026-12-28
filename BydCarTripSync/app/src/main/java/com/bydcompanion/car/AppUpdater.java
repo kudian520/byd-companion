@@ -201,6 +201,7 @@ public final class AppUpdater {
             }
             shownVersion = sb.toString();
         }
+        shownVersion = "车机端 " + shownVersion;
         return new Release(
                 tag,
                 shownVersion,
