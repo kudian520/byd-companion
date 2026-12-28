@@ -128,7 +128,7 @@ object AppUpdater {
         if (hasUpdate && respectIgnored && isIgnored(ctx, tag)) hasUpdate = false
         if (!hasUpdate) return null
 
-        val shownVersion = assetParsed?.joinToString(".")?.let { "v$it" } ?: tag
+        val shownVersion = "手机端 " + (assetParsed?.joinToString(".")?.let { "v$it" } ?: tag)
         return Release(
             tag = tag,
             version = shownVersion,

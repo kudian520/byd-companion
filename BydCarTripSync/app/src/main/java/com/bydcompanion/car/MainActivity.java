@@ -218,6 +218,7 @@ public class MainActivity extends Activity {
         b.setText(text);
         b.setTextSize(13.5f);
         b.setAllCaps(false);
+        b.setSingleLine(true);
         b.setPadding(dp(10), dp(8), dp(10), dp(8));
         b.setBackground(round(primary ? ACCENT : TINT, 10f));
         b.setTextColor(primary ? Color.WHITE : ACCENT);
@@ -600,30 +601,40 @@ public class MainActivity extends Activity {
     private void showColdStartUpdateDialog(AppUpdater.Release rel) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(14), dp(20), dp(4));
-        box.addView(label("发现新版本：" + rel.version, 15f, TEXT, true));
+        box.setPadding(dp(22), dp(18), dp(22), dp(14));
+        box.addView(label("发现新版本", 13f, SUB, false));
+        TextView ver = label(rel.version, 18f, ACCENT, true);
+        ver.setPadding(0, dp(3), 0, 0);
+        ver.setSingleLine(true);
+        box.addView(ver);
+
         String body = rel.body == null || rel.body.trim().isEmpty() ? "（无更新说明）" : rel.body.trim();
         ScrollView scroll = new ScrollView(this);
-        TextView bodyView = label(body, 12.5f, SUB, false);
-        bodyView.setPadding(0, dp(10), 0, dp(4));
+        scroll.setBackground(round(SOFT, 10f));
+        TextView bodyView = label(body, 12.5f, TEXT, false);
+        bodyView.setPadding(dp(12), dp(10), dp(12), dp(10));
         scroll.addView(bodyView);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(180));
-        scrollLp.topMargin = dp(6);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(170));
+        scrollLp.topMargin = dp(12);
         box.addView(scroll, scrollLp);
 
         AlertDialog dlg = new AlertDialog.Builder(this).setView(box).setCancelable(true).create();
+        Button install = button("下载并安装", true, () -> {
+            dlg.dismiss();
+            updateRelease = rel;
+            downloadUpdate();
+        });
+        LinearLayout.LayoutParams installLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        installLp.topMargin = dp(14);
+        box.addView(install, installLp);
         box.addView(buttonRow(
                 button("取消", false, dlg::dismiss),
                 button("忽略此版本", false, () -> {
                     dlg.dismiss();
                     updateRelease = rel;
                     ignoreUpdate();
-                }),
-                button("下载并安装", true, () -> {
-                    dlg.dismiss();
-                    updateRelease = rel;
-                    downloadUpdate();
                 })
         ));
         dlg.show();

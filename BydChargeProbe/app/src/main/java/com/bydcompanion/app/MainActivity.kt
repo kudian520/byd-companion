@@ -2518,28 +2518,36 @@ class MainActivity : Activity() {
         if (isFinishing || isDestroyed) return
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20.dp, 14.dp, 20.dp, 4.dp)
+            setPadding(20.dp, 18.dp, 20.dp, 14.dp)
         }
-        box.addView(label("发现新版本：${rel.version}", 16f, TEXT, bold = true))
+        box.addView(label("发现新版本", 13f, SUB))
+        box.addView(label(rel.version, 18f, ACCENT, bold = true).apply {
+            setPadding(0, 3.dp, 0, 0)
+            isSingleLine = true
+        })
         val body = rel.body.trim().ifEmpty { "（无更新说明）" }
         box.addView(ScrollView(this).apply {
-            addView(label(body, 12.5f, SUB).apply { setPadding(0, 10.dp, 0, 4.dp) })
-        }, LinearLayout.LayoutParams(MATCH_PARENT, 180.dp).apply { topMargin = 6.dp })
+            background = round(SOFT, 10f)
+            addView(label(body, 12.5f, TEXT).apply { setPadding(12.dp, 10.dp, 12.dp, 10.dp) })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, 170.dp).apply { topMargin = 12.dp })
+
         val dlg = AlertDialog.Builder(this).setView(box).setCancelable(true).create()
-        val btns = row().apply { setPadding(0, 10.dp, 0, 0) }
-        btns.addView(action("取消", false, true, { dlg.dismiss() }),
-            lpWeight(1f).apply { rightMargin = 6.dp })
-        btns.addView(action("忽略此版本", false, true, {
-            dlg.dismiss()
-            updateRelease = rel
-            ignoreAppUpdate()
-        }), lpWeight(1f).apply { rightMargin = 6.dp })
-        btns.addView(action("下载并安装", true, true, {
+        box.addView(action("下载并安装", true, false, {
             dlg.dismiss()
             updateRelease = rel
             downloadAppUpdate()
-        }), lpWeight(1f))
-        box.addView(btns)
+        }).apply { isSingleLine = true },
+            LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = 14.dp })
+        val secondary = row().apply { setPadding(0, 10.dp, 0, 0) }
+        secondary.addView(action("取消", false, false, { dlg.dismiss() }).apply { isSingleLine = true },
+            lpWeight(1f).apply { rightMargin = 8.dp })
+        secondary.addView(action("忽略此版本", false, false, {
+            dlg.dismiss()
+            updateRelease = rel
+            ignoreAppUpdate()
+        }).apply { isSingleLine = true }, lpWeight(1f))
+        box.addView(secondary)
         dlg.show()
     }
 
