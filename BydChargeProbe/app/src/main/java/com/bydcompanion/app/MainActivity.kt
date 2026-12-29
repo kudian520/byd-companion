@@ -274,6 +274,7 @@ class MainActivity : Activity() {
         CarTripStore.init(this)
         ChargeEngine.init(this)
         ChargeAutoSync.init(this)
+        ChargePollService.ensureRunning(this)
         ChargeAutoSync.netListener = object : ChargeAutoSync.NetListener {
             override fun begin(label: String): Int = beginNet(label)
             override fun step(id: Int, label: String) = stepNet(id, label)
@@ -510,7 +511,13 @@ class MainActivity : Activity() {
             }
         }
         if (permDialog?.isShowing == true) refreshPermissionDialog()
-        runCatching { registerReceiver(updateReceiver, IntentFilter(ChargeEngine.ACTION_UPDATED)) }
+        runCatching {
+            registerReceiver(updateReceiver, IntentFilter().apply {
+                addAction(ChargeEngine.ACTION_UPDATED)
+                addAction(ChargePollService.ACTION_STATE)
+            })
+        }
+        ChargePollService.ensureRunning(this)
         if (pendingInstallAfterGrant && !AppUpdater.needsInstallPermission(this)) {
             pendingInstallAfterGrant = false
             val apk = AppUpdater.apkFile(this)
@@ -2127,6 +2134,39 @@ class MainActivity : Activity() {
 
     // ────────────────────────── ⑤ 设置 ──────────────────────────
 
+    /** 充电兜底监测开关：默认关，仅在自动记账与扫码授权都就绪时允许开启。 */
+    private fun togglePollFallback() {
+        if (ChargePollService.enabled()) {
+            ChargePollService.setEnabled(false)
+            ChargePollService.stop(this)
+            Toast.makeText(this, "已关闭充电兜底监测", Toast.LENGTH_SHORT).show()
+            render()
+            return
+        }
+        if (!ChargeEngine.autoEnabled()) {
+            styledDialog(
+                eyebrow = "充电兜底监测",
+                title = "请先开启自动记账",
+                desc = "兜底监测只负责按间隔读取车况并交给自动记账状态机；当前自动记账已关闭，开启后再启用兜底监测。",
+                primary = "知道了"
+            )
+            return
+        }
+        if (!WatchCloud.hasSession()) {
+            styledDialog(
+                eyebrow = "充电兜底监测",
+                title = "请先扫码授权云端通道",
+                desc = "兜底监测需要读取车况快照，请先在「车辆」页完成扫码授权后再开启。",
+                primary = "知道了"
+            )
+            return
+        }
+        ChargePollService.setEnabled(true)
+        ChargePollService.start(this)
+        Toast.makeText(this, "已开启，每 ${ChargePollService.intervalSec()} 秒兜底查一次车况", Toast.LENGTH_SHORT).show()
+        render()
+    }
+
     private fun renderSettings() {
         if (!updateQuietChecked) {
             updateQuietChecked = true
@@ -2216,9 +2256,56 @@ class MainActivity : Activity() {
         }, lpWrap())
         c1.addView(ar1)
         c1.addView(label(
-            "官方比亚迪 App 弹出开始/结束充电提醒时立即记账，起止电量优先取通知中的「当前电量」。无定时轮询、无常驻前台服务与通知栏；若手机杀后台导致监听断开，重新打开本 App 即可恢复。",
+            "官方比亚迪 App 弹出开始/结束充电提醒时立即记账，起止电量优先取通知中的「当前电量」。默认无常驻服务；若手机杀后台导致监听断开，重新打开本 App 即可恢复。偶尔漏通知时可在下方开启低频兜底监测。",
             12f, SUB
         ).apply { setPadding(0, 8.dp, 0, 10.dp) })
+
+        val pollOn = ChargePollService.enabled()
+        val pollRunning = ChargePollService.isRunning()
+        val pollInterval = ChargePollService.intervalSec()
+        val pollStatus = when {
+            !pollOn -> "未开启"
+            pollRunning -> "运行中 · 每 ${pollInterval}s"
+            else -> "已开启 · 回前台自动续上"
+        }
+        val pb = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(SOFT, 10f)
+            setPadding(12.dp, 10.dp, 12.dp, 10.dp)
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val pr = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        pr.addView(label("充电兜底监测", 13f, TEXT, bold = true), lpWeight(1f).apply { rightMargin = 8.dp })
+        pr.addView(label(pollStatus, 11.5f, if (pollOn && pollRunning) GREEN else SUB, bold = true), lpWrap())
+        pb.addView(pr)
+        pb.addView(label(
+            "以官方通知为主；手动开启后按间隔拉一次车况补记，充电结束或满 2 小时自动停止，期间有一条低优先级常驻通知，点一下即可停止。",
+            11.5f, SUB
+        ).apply { setPadding(0, 5.dp, 0, 8.dp) })
+        val pr2 = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        pr2.addView(action(if (pollOn) "关闭兜底监测" else "开启兜底监测", pollOn, true) {
+            togglePollFallback()
+        }, lpWeight(1f))
+        pb.addView(pr2)
+        val pr3 = row().apply { setPadding(0, 8.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+        pr3.addView(label("轮询间隔", 12f, SUB), lpWrap().apply { rightMargin = 10.dp })
+        for (sec in ChargePollService.INTERVALS) {
+            pr3.addView(action("${sec}s", sec == pollInterval, true) {
+                val changed = sec != ChargePollService.intervalSec()
+                ChargePollService.setIntervalSec(sec)
+                if (changed && ChargePollService.isRunning()) {
+                    ChargePollService.stop(this)
+                    handler.postDelayed({
+                        if (!isFinishing) {
+                            ChargePollService.start(this)
+                            render()
+                        }
+                    }, 300)
+                } else render()
+            }, lpWrap().apply { rightMargin = 6.dp })
+        }
+        pb.addView(pr3)
+        c1.addView(pb)
         val br = row()
         br.addView(action("权限清单", true) {
             showPermissionDialog()
