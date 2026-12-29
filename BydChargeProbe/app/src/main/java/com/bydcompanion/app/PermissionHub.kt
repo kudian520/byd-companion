@@ -20,6 +20,8 @@ object PermissionHub {
         val actionText: String
     ) {
         val granted: Boolean get() = state == State.GRANTED
+        // 通知栏权限已授予时系统不会再弹授权框，按钮应直达系统通知设置页
+        val buttonText: String get() = if (!granted) actionText else if (key == "post") "通知设置" else "重新设置"
     }
 
     fun items(ctx: Context): List<Item> {
@@ -147,7 +149,22 @@ object PermissionHub {
     ): String {
         when (key) {
             "cloud" -> onQr()
-            "post" -> onPostNotifications()
+            "post" -> {
+                val granted = Build.VERSION.SDK_INT < 33 || act.checkSelfPermission(
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    // 已授权时 requestPermissions 会被系统静默放行，改为直达应用通知设置页管理渠道
+                    val ok = runCatching {
+                        act.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, act.packageName)
+                        })
+                    }.isSuccess
+                    if (!ok) runCatching { act.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                } else {
+                    onPostNotifications()
+                }
+            }
             "notify" -> {
                 // 优先直达本应用的通知使用权详情页，避免机型列表里找不到；失败回退总列表
                 val ok = if (Build.VERSION.SDK_INT >= 26) runCatching {

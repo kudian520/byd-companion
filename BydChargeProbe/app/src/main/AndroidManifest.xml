@@ -48,5 +48,9 @@
             android:name=".ChargePollService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".ChargePollReceiver"
+            android:exported="false" />
     </application>
 </manifest>

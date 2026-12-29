@@ -424,7 +424,7 @@ class MainActivity : Activity() {
             box.addView(label(item.desc, 11.5f, SUB).apply { setPadding(0, 4.dp, 0, 0) })
             val br = row().apply { setPadding(0, 6.dp, 0, 0); gravity = Gravity.END }
             br.addView(action(
-                if (item.granted) "重新设置" else item.actionText,
+                item.buttonText,
                 !item.granted,
                 true
             ) { launchPermission(item) })
@@ -2161,10 +2161,39 @@ class MainActivity : Activity() {
             )
             return
         }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
+            Toast.makeText(this, "请先允许「通知栏提醒」，再开启兜底监测", Toast.LENGTH_SHORT).show()
+            return
+        }
         ChargePollService.setEnabled(true)
         ChargePollService.start(this)
-        Toast.makeText(this, "已开启，每 ${ChargePollService.intervalSec()} 秒兜底查一次车况", Toast.LENGTH_SHORT).show()
         render()
+        // 前台服务若被系统拦截（通知权限 / 后台启动限制），回滚开关并明确告知，避免「看着开了却没运行」
+        handler.postDelayed({
+            if (!isFinishing) {
+                when {
+                    ChargePollService.isRunning() -> {
+                        ChargePollService.refreshNotification(this)
+                        Toast.makeText(this, "已开启 · 通知栏可点此关闭", Toast.LENGTH_SHORT).show()
+                    }
+                    ChargePollService.enabled() -> {
+                        ChargePollService.setEnabled(false)
+                        render()
+                        styledDialog(
+                            eyebrow = "充电兜底监测",
+                            title = "系统未允许后台监测启动",
+                            desc = "请先允许本应用的「通知栏提醒」与后台运行权限，再重新开启兜底监测。官方充电通知记账不受影响。",
+                            primary = "去设置通知权限",
+                            onPrimary = { launchPermission(PermissionHub.items(this).first { it.key == "post" }) }
+                        )
+                    }
+                }
+            }
+        }, 800)
     }
 
     private fun renderSettings() {
@@ -2193,7 +2222,7 @@ class MainActivity : Activity() {
             box.addView(top)
             val bottom = row().apply { setPadding(0, 4.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
             bottom.addView(label(item.desc, 11.5f, SUB), lpWeight(1f).apply { rightMargin = 8.dp })
-            bottom.addView(action(if (item.granted) "重新设置" else item.actionText, !item.granted, true) {
+            bottom.addView(action(item.buttonText, !item.granted, true) {
                 launchPermission(item)
             }, lpWrap())
             box.addView(bottom)
@@ -2282,12 +2311,7 @@ class MainActivity : Activity() {
             "以官方通知为主；手动开启后按间隔拉一次车况补记，充电结束或满 2 小时自动停止，期间有一条低优先级常驻通知，点一下即可停止。",
             11.5f, SUB
         ).apply { setPadding(0, 5.dp, 0, 8.dp) })
-        val pr2 = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        pr2.addView(action(if (pollOn) "关闭兜底监测" else "开启兜底监测", pollOn, true) {
-            togglePollFallback()
-        }, lpWeight(1f))
-        pb.addView(pr2)
-        val pr3 = row().apply { setPadding(0, 8.dp, 0, 0); gravity = Gravity.CENTER_VERTICAL }
+        val pr3 = row().apply { gravity = Gravity.CENTER_VERTICAL }
         pr3.addView(label("轮询间隔", 12f, SUB), lpWrap().apply { rightMargin = 10.dp })
         for (sec in ChargePollService.INTERVALS) {
             pr3.addView(action("${sec}s", sec == pollInterval, true) {
@@ -2306,9 +2330,9 @@ class MainActivity : Activity() {
         }
         pb.addView(pr3)
         c1.addView(pb)
-        val br = row()
-        br.addView(action("权限清单", true) {
-            showPermissionDialog()
+        val br = row().apply { setPadding(0, 10.dp, 0, 0) }
+        br.addView(action(if (pollOn) "关闭兜底监测" else "开启兜底监测", false) {
+            togglePollFallback()
         }, lpWeight(1f).apply { rightMargin = 8.dp })
         br.addView(action("立即采样", false) {
             ChargeEngine.sample("手动")

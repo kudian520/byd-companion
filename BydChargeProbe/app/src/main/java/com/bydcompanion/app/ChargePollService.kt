@@ -27,12 +27,15 @@ class ChargePollService : Service() {
     companion object {
         const val ACTION_START = "com.bydcompanion.app.POLL_START"
         const val ACTION_STOP = "com.bydcompanion.app.POLL_STOP"
+        const val ACTION_REFRESH = "com.bydcompanion.app.POLL_REFRESH"
         const val ACTION_STATE = "com.bydcompanion.app.POLL_STATE"
 
         private const val KEY_ENABLED = "poll_fallback_enabled"
         private const val KEY_INTERVAL = "poll_fallback_interval_sec"
-        private const val CHANNEL = "charge_poll"
-        private const val NOTI_ID = 202612
+        // 换 ID 避开 v2.77 已建 LOW 渠道（createNotificationChannel 不会更新已存在渠道的重要性）
+        private const val CHANNEL = "charge_poll_v2"
+        const val NOTIFICATION_ID = 202612
+        private const val NOTI_ID = NOTIFICATION_ID
         private const val MAX_DURATION_MS = 2 * 3600_000L
         private const val MAX_FAILS = 3
 
@@ -61,11 +64,20 @@ class ChargePollService : Service() {
             runCatching {
                 if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i)
                 else ctx.startService(i)
+            }.onFailure {
+                AppLog.add("[ChargePoll] 启动失败：${it.javaClass.simpleName} ${it.message}")
             }
         }
 
         fun stop(ctx: Context) {
             runCatching { ctx.stopService(Intent(ctx, ChargePollService::class.java)) }
+        }
+
+        /** 部分 ROM 首次创建渠道后常驻通知会延迟显示，开启后再主动贴一次。 */
+        fun refreshNotification(ctx: Context) {
+            runCatching {
+                ctx.startService(Intent(ctx, ChargePollService::class.java).setAction(ACTION_REFRESH))
+            }
         }
 
         /** 开关仍开但服务未运行（如进程被回收）时，打开 App 自动续上。 */
@@ -90,7 +102,16 @@ class ChargePollService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                setEnabled(false)
+                tickRunnable?.let { handler.removeCallbacks(it) }
+                tickRunnable = null
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                sendBroadcast(Intent(ACTION_STATE).setPackage(packageName))
                 stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH -> {
+                if (enabled() && alive) runCatching { startForeground(NOTI_ID, notification()) }
                 return START_NOT_STICKY
             }
             ACTION_START, null -> {
@@ -104,7 +125,11 @@ class ChargePollService : Service() {
                 failCount = 0
                 tickRunnable?.let { handler.removeCallbacks(it) }
                 runCatching { startForeground(NOTI_ID, notification()) }
-                    .onFailure { stopSelf(); return START_NOT_STICKY }
+                    .onFailure {
+                        AppLog.add("[ChargePoll] startForeground 失败：${it.javaClass.simpleName} ${it.message}")
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
                 sendBroadcast(Intent(ACTION_STATE).setPackage(packageName))
                 scheduleNext()
             }
@@ -174,7 +199,7 @@ class ChargePollService : Service() {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < 26) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val ch = NotificationChannel(CHANNEL, "充电兜底监测", NotificationManager.IMPORTANCE_LOW)
+        val ch = NotificationChannel(CHANNEL, "充电兜底监测", NotificationManager.IMPORTANCE_DEFAULT)
             .apply { setShowBadge(false); description = "低频兜底轮询期间显示，点击可停止" }
         nm.createNotificationChannel(ch)
         // 停止提示复用 ChargeEngine 的事件渠道，确保先于 notify 存在
@@ -184,8 +209,10 @@ class ChargePollService : Service() {
     }
 
     private fun notification(): Notification {
-        val pi = PendingIntent.getService(
-            this, 0, Intent(this, ChargePollService::class.java).setAction(ACTION_STOP),
+        // 用静态广播代替 PendingIntent.getService：Android 8+ 后台 startService 易被系统拦截，
+        // 只消掉通知却到不了 onStartCommand；广播会显式关开关并停服务。
+        val pi = PendingIntent.getBroadcast(
+            this, 0, Intent(this, ChargePollReceiver::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = if (Build.VERSION.SDK_INT >= 26) {
@@ -196,8 +223,14 @@ class ChargePollService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setContentTitle("充电兜底监测中")
-            .setContentText("每 $intervalSec 秒查一次车况 · 点此停止")
+            .setContentText("每 $intervalSec 秒查一次车况 · 点此关闭")
             .setContentIntent(pi)
+            .setAutoCancel(false)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel, "停止监测", pi
+            )
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setShowWhen(false)
             .apply {
