@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -292,18 +293,42 @@ public final class AppUpdater {
         }
     }
 
-    /** 返回 true 表示已拉起系统安装界面；false 表示缺少安装未知应用权限，需先去设置授权。 */
+    /** Android 8+ 是否仍需要开启「安装未知应用」授权。 */
+    public static boolean needsInstallPermission(Context ctx) {
+        return Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls();
+    }
+
+    /** 打开系统「安装未知应用」授权页，仅作系统安装被拦截时的兜底。 */
+    public static void openInstallPermissionSettings(Context ctx) {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                ctx.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + ctx.getPackageName()))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            ctx.startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 直接调用系统安装界面；不预先拦截权限，由系统安装器自行处理授权。 */
     public static boolean install(Context ctx, File apk) {
         if (!apk.isFile()) return false;
-        if (Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
-            return false;
-        }
         Uri uri = UpdateProvider.uriFor(ctx, apk);
         Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
         intent.setData(uri);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         intent.putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, ctx.getPackageName());
-        ctx.startActivity(intent);
-        return true;
+        try {
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "install launch failed: " + t.getMessage());
+            return false;
+        }
     }
 }

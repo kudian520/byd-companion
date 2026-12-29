@@ -20,7 +20,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -231,6 +230,7 @@ class MainActivity : Activity() {
     private val updateCanceled = AtomicBoolean(false)
     private var updateQuietChecked = false
     private var updateNetId = 0
+    private var pendingInstallAfterGrant = false
 
     private var lastQr: Bitmap? = null
     private var qrMsg = ""
@@ -511,6 +511,15 @@ class MainActivity : Activity() {
         }
         if (permDialog?.isShowing == true) refreshPermissionDialog()
         runCatching { registerReceiver(updateReceiver, IntentFilter(ChargeEngine.ACTION_UPDATED)) }
+        if (pendingInstallAfterGrant && !AppUpdater.needsInstallPermission(this)) {
+            pendingInstallAfterGrant = false
+            val apk = AppUpdater.apkFile(this)
+            if (apk.isFile && AppUpdater.install(this, apk)) {
+                updateRelease?.tag?.takeIf { it.isNotEmpty() }?.let { AppUpdater.markIgnored(this, it) }
+                updateState = "downloaded"
+                netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
+            }
+        }
         render()
         syncOnForeground()
     }
@@ -2457,7 +2466,6 @@ class MainActivity : Activity() {
             }
             "error" -> Triple("更新失败：$updateError", RED, false)
             "downloaded" -> Triple("安装包已下载，请在系统安装界面确认完成更新", GREEN, false)
-            "waiting_install" -> Triple("需先允许安装未知应用：系统设置 → 应用 → 比亚迪用车助手", WARN, false)
             else -> Triple("可检查云端是否有新版本", SUB, false)
         }
         c.addView(label(text, 12f, color, bold = bold).apply { setPadding(0, 6.dp, 0, 0) })
@@ -2497,18 +2505,8 @@ class MainActivity : Activity() {
                 primary = "重试" to ::downloadAppUpdate
                 secondary = "检查更新" to { checkAppUpdate(false) }
             }
-            "waiting_install" -> {
-                primary = "去授权" to {
-                    runCatching {
-                        if (Build.VERSION.SDK_INT >= 26) startActivity(
-                            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
-                        )
-                    }.onFailure { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                }
-                secondary = "重新安装" to ::downloadAppUpdate
-            }
             "downloaded" -> {
-                primary = "重新安装" to ::downloadAppUpdate
+                primary = "再次安装" to ::installDownloadedUpdate
                 secondary = "检查更新" to { checkAppUpdate(false) }
             }
             else -> {
@@ -2578,13 +2576,19 @@ class MainActivity : Activity() {
                     }, updateCanceled)
                 }
                 val ok = AppUpdater.install(this@MainActivity, file)
+                AppUpdater.markIgnored(this@MainActivity, rel.tag)
+                updateState = "downloaded"
                 if (ok) {
-                    AppUpdater.markIgnored(this@MainActivity, rel.tag)
-                    updateState = "downloaded"
-                    netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
+                    if (AppUpdater.needsInstallPermission(this@MainActivity)) {
+                        pendingInstallAfterGrant = true
+                        netToast("已拉起系统安装", "若系统提示需授权，开启后会自动继续安装", true)
+                    } else {
+                        netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
+                    }
                 } else {
-                    updateState = "waiting_install"
-                    netToast("请先允许安装未知应用", "系统设置 → 应用 → 比亚迪用车助手", false)
+                    pendingInstallAfterGrant = true
+                    AppUpdater.openInstallPermissionSettings(this@MainActivity)
+                    netToast("已打开安装权限设置", "开启允许安装后会自动继续安装", true)
                 }
             } catch (t: Throwable) {
                 if (updateCanceled.get()) {
@@ -2600,6 +2604,25 @@ class MainActivity : Activity() {
                 render()
             }
         }
+    }
+
+    private fun installDownloadedUpdate() {
+        val apk = AppUpdater.apkFile(this)
+        if (!apk.isFile) {
+            downloadAppUpdate()
+            return
+        }
+        if (AppUpdater.install(this, apk)) {
+            updateRelease?.tag?.takeIf { it.isNotEmpty() }?.let { AppUpdater.markIgnored(this, it) }
+            updateState = "downloaded"
+            if (AppUpdater.needsInstallPermission(this)) pendingInstallAfterGrant = true
+            netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
+        } else {
+            pendingInstallAfterGrant = true
+            AppUpdater.openInstallPermissionSettings(this)
+            netToast("已打开安装权限设置", "开启允许安装后会自动继续安装", true)
+        }
+        render()
     }
 
     private fun cancelAppUpdateDownload() {
