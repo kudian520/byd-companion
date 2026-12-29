@@ -46,12 +46,12 @@ object ChargeAutoSync {
         ChargeStore.onChanged = { scheduleUpload() }
     }
 
-    /** 打开 App 时：先下载合并云端备份，再把本地多出的改动补传上去。 */
+    /** 打开 App 或回前台时：先下载合并云端备份，再把本地多出的改动补传上去。 */
     fun syncOnLaunch() {
         val cfg = JianguoyunConfig.get()
         if (!cfg.isReady) return
         val listener = netListener
-        val netId = listener?.begin("启动云端对齐") ?: 0
+        val netId = listener?.begin("云端对齐充电记录") ?: 0
         scope.launch {
             var msg = ""
             var ok = true
@@ -81,8 +81,8 @@ object ChargeAutoSync {
                 ChargeStore.addEvent("backup", msg)
                 AppLog.add("[坚果云] $msg")
             } finally {
-                listener?.end(netId)
                 listener?.result(if (ok) "云端对齐完成" else "云端对齐失败", msg, ok, false)
+                listener?.end(netId)
             }
         }
     }

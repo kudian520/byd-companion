@@ -219,6 +219,10 @@ class MainActivity : Activity() {
     private val netTasks = LinkedHashMap<Int, String>()
     private var netSeq = 0
     private var qrNetId = 0
+    /** 下拉刷新期间把本页相关子任务的结果汇总为一条提示，避免连续弹多条 Toast。 */
+    private var batchToastActive = false
+    private var batchSuccessBase = ""
+    private val batchToasts = ArrayList<Triple<String, String, Boolean>>()
     private var updateState = "idle"
     private var updateRelease: AppUpdater.Release? = null
     private var updateError = ""
@@ -238,6 +242,7 @@ class MainActivity : Activity() {
     private var ctrlOverrideAt = 0L
     private var ctrlOverride: JSONObject? = null
     private var ctrlCooldownUntil = 0L
+    private var lastForegroundSyncAt = 0L
     private var showDiag = false
     private var diagText = ""
     private var lastRestoreAt = 0L
@@ -249,7 +254,7 @@ class MainActivity : Activity() {
     private var tripLoading = false
     private var tripAutoTried = false
     private var recordsBox: LinearLayout? = null
-    private var scrollView: ScrollView? = null
+    private var scrollView: PullRefreshScrollView? = null
     private var lastRenderedTab = -1
     private var authPromptShown = false
     private var authDialog: AlertDialog? = null
@@ -297,9 +302,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(16.dp, 14.dp, 16.dp, 28.dp)
         }
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            addView(page)
+        val scroll = PullRefreshScrollView(this).apply {
+            setContent(page)
+            onPullRefresh = { onPullRefresh() }
         }
         scrollView = scroll
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -308,12 +313,12 @@ class MainActivity : Activity() {
         if (savedInstanceState == null) {
             updateQuietChecked = true
             scheduleColdStartUpdateCheck()
+            // 紧随其后的 onResume 由防抖跳过，冷启动只同步一轮
+            lastForegroundSyncAt = System.currentTimeMillis()
             handler.post {
                 maybePromptPermissions()
                 maybePromptAuth()
-                readBrief(silent = true)
-                ChargeAutoSync.syncOnLaunch()
-                syncCarTrips(false)
+                syncOnForeground(force = true)
             }
         }
     }
@@ -369,11 +374,13 @@ class MainActivity : Activity() {
         }
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20.dp, 16.dp, 20.dp, 8.dp)
+            setPadding(20.dp, 18.dp, 20.dp, 12.dp)
         }
-        wrap.addView(label("需要的权限与授权", 16f, TEXT, bold = true))
-        wrap.addView(label("逐项点去开启，返回后自动变为「已授权」", 12f, SUB)
-            .apply { setPadding(0, 4.dp, 0, 10.dp) })
+        wrap.addView(label("权限与授权", 12f, ACCENT, bold = true))
+        wrap.addView(label("需要的权限与授权", 18f, TEXT, bold = true)
+            .apply { setPadding(0, 4.dp, 0, 0) })
+        wrap.addView(label("逐项点去开启，返回后自动变为「已授权」", 12.5f, SUB)
+            .apply { setPadding(0, 7.dp, 0, 10.dp) })
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val maxH = (resources.displayMetrics.heightPixels * 0.56).toInt().coerceIn(180.dp, 520.dp)
         wrap.addView(ScrollView(this).apply {
@@ -382,16 +389,17 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(MATCH_PARENT, maxH))
         permDialogContainer = container
         refreshPermissionDialog()
+        val clear = {
+            permDialog = null
+            permDialogContainer = null
+        }
+        wrap.addView(action("我知道了", true) { permDialog?.dismiss() }.apply { isSingleLine = true },
+            LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = 12.dp })
         permDialog = AlertDialog.Builder(this)
             .setView(wrap)
-            .setPositiveButton("我知道了") { _, _ ->
-                permDialog = null
-                permDialogContainer = null
-            }
-            .setOnCancelListener {
-                permDialog = null
-                permDialogContainer = null
-            }
+            .setCancelable(true)
+            .setOnDismissListener { clear() }
             .show()
     }
 
@@ -431,22 +439,57 @@ class MainActivity : Activity() {
         val lost = WatchCloud.isLoginLost()
         if (WatchCloud.hasSession() && !lost) return
         authPromptShown = true
-        val msg = if (lost)
-            "云端登录已失效，暂时无法自动读取电量、充电状态与里程。请重新用「比亚迪官方 App」扫码并点确认；已保存的充电记录不会丢失。"
-        else
-            "尚未扫码授权，暂时无法自动读取里程等云端车况。\n\n" +
-                "点「立即扫码」并用「比亚迪官方 App」扫码确认，可补齐里程、功率等字段。\n\n" +
-                "不授权也能靠官方充电通知自动记账（起止时间、通知电量与时长，里程留空），以及手动增删改记录。"
-        authDialog = AlertDialog.Builder(this)
-            .setTitle(if (lost) "云端登录已失效 · 请重新扫码" else "需要扫码授权")
-            .setMessage(msg)
-            .setCancelable(false)
-            .setNegativeButton("稍后再说", null)
-            .setPositiveButton(if (lost) "重新扫码" else "立即扫码") { _, _ ->
-                authDialog = null
-                startQr()
-            }
-            .show()
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(22.dp, 20.dp, 22.dp, 12.dp)
+        }
+        box.addView(label("云端车况授权", 12f, ACCENT, bold = true))
+        box.addView(label(if (lost) "云端登录已失效" else "连接您的爱车", 19f, TEXT, bold = true)
+            .apply { setPadding(0, 4.dp, 0, 0) })
+        box.addView(label(
+            if (lost) "重新用「比亚迪官方 App」扫码并点确认，即可恢复实时车况与远程控制。"
+            else "扫码授权后可读取实时车况并远程控制车辆；不授权也能自动记录充电。",
+            12.5f, SUB
+        ).apply { setPadding(0, 7.dp, 0, 0) })
+
+        val tips = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(SOFT, 10f)
+            setPadding(14.dp, 12.dp, 14.dp, 12.dp)
+        }
+        val lines = if (lost) listOf(
+            "打开「比亚迪官方 App」，扫码并在手机上点确认",
+            "已保存的充电记录与坚果云备份不会丢失"
+        ) else listOf(
+            "打开「比亚迪官方 App」，扫码并在手机上点确认",
+            "授权后补齐电量、里程、胎压与远程控车",
+            "不授权也能靠官方充电提醒自动记账，里程留空"
+        )
+        lines.forEachIndexed { i, t ->
+            val r = row().apply { if (i > 0) setPadding(0, 8.dp, 0, 0) }
+            r.addView(label("·", 14f, ACCENT, bold = true).apply { setPadding(0, 0, 8.dp, 0) })
+            r.addView(label(t, 12.5f, TEXT), lpWeight(1f))
+            tips.addView(r)
+        }
+        box.addView(tips, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = 14.dp })
+
+        val dlg = AlertDialog.Builder(this).setView(box).setCancelable(false).create()
+        box.addView(action(if (lost) "重新扫码" else "立即扫码", true) {
+            authDialog = null
+            dlg.dismiss()
+            startQr()
+        }.apply { isSingleLine = true },
+            LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = 16.dp })
+        box.addView(ghost("稍后再说") {
+            authDialog = null
+            dlg.dismiss()
+        }.apply { isSingleLine = true; setPadding(0, 8.dp, 0, 0) },
+            LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        authDialog = dlg
+        dlg.show()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -461,23 +504,15 @@ class MainActivity : Activity() {
                 System.currentTimeMillis() - lastRestoreAt > 5000L
             ) {
                 lastRestoreAt = System.currentTimeMillis()
-                PermissionHub.restoreNotifyListener(this) { ok ->
-                    runCatching {
-                        if (!isFinishing) {
-                            Toast.makeText(
-                                this,
-                                if (ok) "通知监听已恢复 ✓" else "系统仍未绑定监听，可在自检卡点「恢复监听」重试",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            render()
-                        }
-                    }
+                PermissionHub.restoreNotifyListener(this) { _ ->
+                    runCatching { if (!isFinishing) render() }
                 }
             }
         }
         if (permDialog?.isShowing == true) refreshPermissionDialog()
         runCatching { registerReceiver(updateReceiver, IntentFilter(ChargeEngine.ACTION_UPDATED)) }
         render()
+        syncOnForeground()
     }
 
     override fun onPause() {
@@ -548,6 +583,44 @@ class MainActivity : Activity() {
     private fun netToast(title: String, body: String, ok: Boolean, always: Boolean = true) {
         if (!always && ok) return
         val text = if (body.isBlank()) title else "$title：$body"
+        val collected = synchronized(batchToasts) {
+            if (!batchToastActive) false
+            else {
+                batchToasts.add(Triple(title, body, ok))
+                true
+            }
+        }
+        if (collected) return
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    }
+
+    private fun beginBatchToast(successBase: String) = synchronized(batchToasts) {
+        batchToastActive = true
+        batchSuccessBase = successBase
+        batchToasts.clear()
+    }
+
+    /** 汇总本页下拉刷新的结果，只弹一条：全部成功提示本页同步情况，有失败只列失败项。 */
+    private fun finishBatchToast() {
+        val (items, base) = synchronized(batchToasts) {
+            batchToastActive = false
+            val copy = batchToasts.toList()
+            val b = batchSuccessBase
+            batchSuccessBase = ""
+            batchToasts.clear()
+            copy to b
+        }
+        if (items.isEmpty()) return
+        val fails = items.filter { !it.third }
+        val brief = items.firstOrNull { it.first == "车况刷新成功" }?.second.orEmpty()
+        val text = when {
+            fails.isEmpty() ->
+                if (brief.isBlank()) base else "$base · $brief"
+            fails.size == items.size ->
+                "刷新失败：" + fails.joinToString("；") { it.second.ifBlank { it.first } }
+            else ->
+                "部分未同步：" + fails.joinToString("；") { "${it.first}：${it.second}" }
+        }
         Toast.makeText(this, text, Toast.LENGTH_LONG).show()
     }
 
@@ -591,6 +664,7 @@ class MainActivity : Activity() {
             scrollView?.scrollTo(0, 0)
             lastRenderedTab = tab
         }
+        scrollView?.pullEnabled = (tab != TAB_SETTINGS)
         page.removeAllViews()
         when (tab) {
             TAB_RECORDS -> renderRecords()
@@ -633,7 +707,7 @@ class MainActivity : Activity() {
         }
         top.addView(label(if (state == "充电中") "● 充电中" else "○ $state", 13f,
             if (state == "充电中") GREEN else SUB, bold = true), lpWeight(1f))
-        top.addView(ghost("刷新") { readBrief() }, lpWrap())
+        top.addView(label("下拉刷新", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
         c.addView(top)
 
         val hero = row().apply { gravity = Gravity.BOTTOM; setPadding(0, 12.dp, 0, 12.dp) }
@@ -661,7 +735,7 @@ class MainActivity : Activity() {
             WatchCloud.isLoginLost() -> "云端登录已失效，请到「车辆」重新扫码"
             !ChargeEngine.autoEnabled() -> "自动记录已关闭，可在「设置」开启；手动增删改照常可用"
             !ChargeNotifyListener.isEnabled(this) -> "开启通知使用权后自动记账；也可点「新增记录」手动补录"
-            snap.soc == null -> "点「刷新」读取实时电量、充电状态与里程"
+            snap.soc == null -> "下拉页面读取实时电量、充电状态与里程"
             else -> "通知监听已开启 · 官方充电提醒到达即自动记账"
         }
         val hintRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
@@ -845,15 +919,17 @@ class MainActivity : Activity() {
     }
 
     private fun confirmDelete(r: ChargeStore.Row) {
-        AlertDialog.Builder(this)
-            .setTitle("删除充电记录")
-            .setMessage("删除 ${ChargeStore.fmt("yyyy-MM-dd HH:mm").format(Date(r.startMs))} 的记录？删除后不可恢复。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("删除") { _, _ ->
-                ChargeStore.delete(r.id)
-                Toast.makeText(this, "已删除", Toast.LENGTH_SHORT).show()
-                render()
-            }.show()
+        styledDialog(
+            eyebrow = "删除确认",
+            title = "删除充电记录",
+            desc = "删除 ${ChargeStore.fmt("yyyy-MM-dd HH:mm").format(Date(r.startMs))} 的记录？删除后不可恢复。",
+            primary = "删除",
+            danger = true
+        ) {
+            ChargeStore.delete(r.id)
+            Toast.makeText(this, "已删除", Toast.LENGTH_SHORT).show()
+            render()
+        }
     }
 
     /** 新增 / 编辑共用表单：自动填入的值可改，空缺的手动补；每个字段可选预设或手输。 */
@@ -862,7 +938,7 @@ class MainActivity : Activity() {
         val fFull = ChargeStore.fmt("yyyy-MM-dd HH:mm")
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18.dp, 14.dp, 18.dp, 14.dp)
+            setPadding(20.dp, 18.dp, 20.dp, 12.dp)
         }
         val scroll = ScrollView(this).apply { addView(form) }
 
@@ -1044,23 +1120,20 @@ class MainActivity : Activity() {
     private fun showPresetPicker(key: String, et: EditText) {
         val name = PresetManager.FIELDS[key] ?: key
         val items = PresetManager.list(key)
-        val opts = ArrayList<String>()
-        opts.add("手动填写")
-        opts.addAll(items)
-        opts.add("新增预设…")
-        opts.add("管理「$name」预设")
-        AlertDialog.Builder(this)
-            .setTitle("$name · 选预设或手填")
-            .setItems(opts.toTypedArray()) { _, i ->
-                when {
-                    i == 0 -> et.requestFocus()
-                    i <= items.size -> et.setText(items[i - 1])
-                    i == items.size + 1 -> promptAddPreset(key, et)
-                    else -> showPresetManager(key)
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var dlg: AlertDialog
+        items.forEach { v -> list.addView(dialogRow(v) { dlg.dismiss(); et.setText(v) }) }
+        list.addView(dialogRow("新增预设…") { dlg.dismiss(); promptAddPreset(key, et) })
+        list.addView(dialogRow("管理「$name」预设") { dlg.dismiss(); showPresetManager(key) })
+        val maxH = (resources.displayMetrics.heightPixels * 0.42).toInt().coerceIn(160.dp, 420.dp)
+        val scroll = ScrollView(this).apply { addView(list) }
+        dlg = styledDialog(
+            eyebrow = "字段预设",
+            title = "$name · 选预设或手填",
+            content = scroll,
+            primary = "手动填写"
+        ) { et.requestFocus() }
+        scroll.layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, maxH)
     }
 
     private fun promptAddPreset(key: String, et: EditText) {
@@ -1074,19 +1147,20 @@ class MainActivity : Activity() {
             setPadding(12.dp, 8.dp, 12.dp, 8.dp)
             background = round(SOFT, 10f)
         }
-        AlertDialog.Builder(this)
-            .setTitle("新增「$name」预设")
-            .setView(box)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("保存并填入") { _, _ ->
-                val v = box.text.toString().trim()
-                if (v.isNotEmpty() && PresetManager.add(key, v)) {
-                    et.setText(v)
-                    Toast.makeText(this, "已添加预设：$v", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "预设为空、重复或超出上限", Toast.LENGTH_SHORT).show()
-                }
-            }.show()
+        styledDialog(
+            eyebrow = "字段预设",
+            title = "新增「$name」预设",
+            content = box,
+            primary = "保存并填入"
+        ) {
+            val v = box.text.toString().trim()
+            if (v.isNotEmpty() && PresetManager.add(key, v)) {
+                et.setText(v)
+                Toast.makeText(this, "已添加预设：$v", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "预设为空、重复或超出上限", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     /** 设置页入口：先选字段；从表单进入时直达该字段。 */
@@ -1096,26 +1170,33 @@ class MainActivity : Activity() {
             return
         }
         val keys = PresetManager.FIELDS.keys.toTypedArray()
-        val names = keys.map { PresetManager.FIELDS[it] ?: it }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("选择要管理的字段")
-            .setItems(names) { _, i -> showPresetManageFor(keys[i]) }
-            .setNegativeButton("取消", null)
-            .show()
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var dlg: AlertDialog
+        keys.forEachIndexed { i, k ->
+            list.addView(dialogRow(PresetManager.FIELDS[k] ?: k) {
+                dlg.dismiss()
+                showPresetManageFor(k)
+            })
+        }
+        val maxH = (resources.displayMetrics.heightPixels * 0.5).toInt().coerceIn(180.dp, 480.dp)
+        val scroll = ScrollView(this).apply { addView(list) }
+        dlg = styledDialog(
+            eyebrow = "字段预设",
+            title = "选择要管理的字段",
+            content = scroll
+        )
+        scroll.layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, maxH)
     }
 
     private fun showPresetManageFor(key: String) {
         val name = PresetManager.FIELDS[key] ?: key
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18.dp, 14.dp, 18.dp, 12.dp)
+            setPadding(0, 0, 0, 0)
         }
         val scroll = ScrollView(this).apply { addView(form) }
         fun redraw() {
             form.removeAllViews()
-            form.addView(label("$name · 预设值", 15f, TEXT, bold = true))
-            form.addView(label("填记录时可选预设快速填入，也可随时手动输入。", 11.5f, SUB)
-                .apply { setPadding(0, 4.dp, 0, 8.dp) })
             val items = PresetManager.list(key)
             if (items.isEmpty()) {
                 form.addView(label("暂无预设", 13f, SUB).apply { setPadding(0, 6.dp, 0, 6.dp) })
@@ -1151,10 +1232,14 @@ class MainActivity : Activity() {
             form.addView(addRow)
         }
         redraw()
-        AlertDialog.Builder(this).setTitle("管理预设")
-            .setView(scroll)
-            .setPositiveButton("完成", null)
-            .show()
+        val maxH = (resources.displayMetrics.heightPixels * 0.5).toInt().coerceIn(180.dp, 480.dp)
+        styledDialog(
+            eyebrow = "字段预设",
+            title = "$name · 预设值",
+            desc = "填记录时可选预设快速填入，也可随时手动输入。",
+            content = scroll
+        )
+        scroll.layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, maxH)
     }
 
     private fun pickDateTime(et: EditText) {
@@ -1220,10 +1305,8 @@ class MainActivity : Activity() {
             else tripMsg.ifEmpty { "已载入 ${tripRows.size} 条行程" },
             11.5f, ACCENT
         ), lpWeight(1f))
+        meta.addView(label("下拉同步", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
         c0.addView(meta)
-        val b = row().apply { setPadding(0, 8.dp, 0, 0) }
-        b.addView(action("立即同步", true, true) { syncCarTrips(true) }, lpWeight(1f))
-        c0.addView(b)
         page.addView(c0)
 
         // 汇总
@@ -1296,7 +1379,7 @@ class MainActivity : Activity() {
                     15f, TEXT, bold = true))
                 addView(label(
                     if (tripRows.isEmpty())
-                        "配置坚果云后点「立即同步」，即可下载查看车机上传的历史行程。"
+                        "配置坚果云后下拉页面，即可同步并查看车机上传的历史行程。"
                     else "换个筛选条件试试。",
                     12f, SUB
                 ).apply { setPadding(0, 6.dp, 0, 0) })
@@ -1331,7 +1414,8 @@ class MainActivity : Activity() {
         }
 
         // 标题栏
-        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        c.addView(label("历史行程", 12f, ACCENT, bold = true))
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 4.dp, 0, 0) }
         head.addView(label("行程详情", 18f, TEXT, bold = true), lpWeight(1f))
         head.addView(ghost("✕", SUB) { dialog.dismiss() }, lpWrap())
         c.addView(head)
@@ -1422,7 +1506,7 @@ class MainActivity : Activity() {
         }
 
         c.addView(divider())
-        c.addView(action("关闭", true, true) { dialog.dismiss() },
+        c.addView(action("关闭", true) { dialog.dismiss() }.apply { isSingleLine = true },
             LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val cardWidth = minOf(
@@ -1468,12 +1552,12 @@ class MainActivity : Activity() {
         CoroutineScope(Dispatchers.IO).launch {
             val out = CarTripSync.run(this@MainActivity)
             runOnUiThread {
-                endNet(netId)
                 tripLoading = false
                 tripRows = CarTripStore.load()
                 tripMsg = out.message
                 netToast(if (out.ok) "历史行程同步完成" else "历史行程同步失败",
                     out.message, out.ok, manual)
+                endNet(netId)
                 render()
             }
         }
@@ -1485,6 +1569,56 @@ class MainActivity : Activity() {
     }
 
     // ────────────────────────── ③ 车辆（实时车况 + 远程控制） ──────────────────────────
+
+    private val ctrlLockFields = setOf(
+        "leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock"
+    )
+    private val ctrlWindowFields = setOf(
+        "leftFrontWindow", "rightFrontWindow", "leftRearWindow", "rightRearWindow"
+    )
+    private val ctrlFields = ctrlLockFields + ctrlWindowFields + setOf("trunkLid", "powerGear")
+
+    /**
+     * 用下发后的新鲜快照更新云端基准，并按期望值逐字段清掉已到位的本地覆盖。
+     * 例如「开窗透气 → 锁车」时锁车联动升窗，即使门锁判据不足也能把四窗转正；
+     * 未到位的字段继续由 displayBrief() 叠加本地覆盖，不会闪回旧状态。
+     * @param expected 期望值来源；锁车传 null，按「四门已锁 / 四窗已关」的联动语义判定。
+     * @return 是否清掉了至少一项本地覆盖
+     */
+    private fun mergeFreshSnapshot(snap: JSONObject, expected: JSONObject?): Boolean {
+        val cur = ctrlOverride?.let { JSONObject(it.toString()) } ?: JSONObject()
+        var cleared = false
+        for (k in ctrlFields) {
+            val v = snap.opt(k)?.toString()?.trim() ?: continue
+            val n = v.toIntOrNull() ?: continue
+            if (n < 0 || n == 999 || n == -999) continue
+            val want = expected?.opt(k)?.toString()?.trim()
+                ?: when (k) {
+                    in ctrlLockFields -> "2"
+                    in ctrlWindowFields -> "1"
+                    else -> null
+                }
+            if (want != null && v == want && cur.has(k)) {
+                cur.remove(k)
+                cleared = true
+            }
+        }
+        briefJson = JSONObject(snap.toString())
+        if (cur.length() == 0) {
+            if (ctrlOverride != null) {
+                ctrlOverride = null
+                ctrlOverrideAt = 0L
+                ChargeStore.clearCtrlOverride()
+                return true
+            }
+            return false
+        }
+        if (cleared) {
+            ctrlOverride = cur
+            ChargeStore.saveCtrlOverride(cur, ctrlOverrideAt)
+        }
+        return cleared
+    }
 
     /** 展示用车况：本地控制态覆盖云端旧快照，直到刷新车况或云端出现更新快照。 */
     private fun displayBrief(): JSONObject? {
@@ -1520,7 +1654,7 @@ class MainActivity : Activity() {
             setPadding(8.dp, 3.dp, 8.dp, 3.dp)
         }, lpWrap().apply { rightMargin = 8.dp })
         top.addView(View(this), lpWeight(1f))
-        top.addView(ghost("刷新车况") { readBrief() }, lpWrap())
+        top.addView(label("下拉刷新", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
         hero.addView(top)
         if (d != null) {
             val timeLine = (if (ctrlOverride != null) "本地记忆 · " else "") +
@@ -1560,7 +1694,7 @@ class MainActivity : Activity() {
         } else {
             hero.addView(label(
                 if (briefLoading) "正在向云端请求实时车况…" else
-                    if (briefMsg.isNotEmpty()) briefMsg else "扫码授权后点「刷新车况」，即可读取电量、里程、胎压并远程控制。",
+                    if (briefMsg.isNotEmpty()) briefMsg else "扫码授权后下拉页面，即可读取电量、里程、胎压并远程控制。",
                 12.5f, SUB
             ).apply { setPadding(0, 10.dp, 0, 2.dp) })
         }
@@ -1595,8 +1729,7 @@ class MainActivity : Activity() {
                 .apply { setPadding(0, 8.dp, 0, 10.dp) })
             val b1 = row()
             b1.addView(action(if (WatchCloud.hasSession()) "重新扫码授权" else "扫码授权", true) { startQr() },
-                lpWeight(1f).apply { rightMargin = 8.dp })
-            b1.addView(action("刷新车况", false) { readBrief() }, lpWeight(1f))
+                lpWeight(1f))
             ops.addView(b1)
             if (landscape) {
                 val line = row().apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1687,25 +1820,27 @@ class MainActivity : Activity() {
             val ar = row()
             ar.addView(action("重新扫码", false) { startQr() }, lpWeight(1f).apply { rightMargin = 8.dp })
             ar.addView(action("清除授权", false) {
-                AlertDialog.Builder(this)
-                    .setTitle("清除云端授权")
-                    .setMessage("清除后需重新用官方比亚迪 App 扫码，已保存的充电记录不会删除。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("清除") { _, _ ->
-                        WatchQrService.cancel()
-                        endNet(qrNetId)
-                        WatchQrService.clearSession()
-                        WatchCloud.clearLoginLost()
-                        lastQr = null
-                        qrMsg = ""
-                        briefJson = null
-                        briefMsg = ""
-                        ctrlMsg = ""
-                        ctrlOverride = null
-                        ctrlOverrideAt = 0L
-                        ChargeStore.clearCtrlOverride()
-                        render()
-                    }.show()
+                styledDialog(
+                    eyebrow = "云端授权",
+                    title = "清除云端授权",
+                    desc = "清除后需重新用官方比亚迪 App 扫码，已保存的充电记录不会删除。",
+                    primary = "清除",
+                    danger = true
+                ) {
+                    WatchQrService.cancel()
+                    endNet(qrNetId)
+                    WatchQrService.clearSession()
+                    WatchCloud.clearLoginLost()
+                    lastQr = null
+                    qrMsg = ""
+                    briefJson = null
+                    briefMsg = ""
+                    ctrlMsg = ""
+                    ctrlOverride = null
+                    ctrlOverrideAt = 0L
+                    ChargeStore.clearCtrlOverride()
+                    render()
+                }
             }, lpWeight(1f))
             fm.addView(ar)
             page.addView(fm)
@@ -1717,7 +1852,7 @@ class MainActivity : Activity() {
             "云端这个通道不返回执行终态，结果如实显示「已下发」；锁车后约 1 秒起读实时车况复核门锁。" +
                 "后备箱与车窗合为单卡，按当前车况切换开/关、关窗/透气动作；关窗/透气需车辆熄火（关窗为四窗全关，不支持单扇），开/关尾门需电动尾门且只动尾门、不改变四门门锁。" +
                 "熄火走 CLOSEAIR（关空调指令），下发后本地记住「已熄火」。" +
-                "顶部「云端快照」为车机最近一次上报，「本地状态」为下发后本地记住的值，点「刷新车况」同步云端并以云端为准。",
+                "顶部「云端快照」为车机最近一次上报，「本地状态」为下发后本地记住的值，下拉页面同步云端并以云端为准。",
             11.5f, SUB
         ).apply { setPadding(0, 6.dp, 0, 0) })
         page.addView(note)
@@ -1815,7 +1950,7 @@ class MainActivity : Activity() {
         WatchControl.Cmd.OFF -> CtrlUi(
             R.drawable.ic_ctrl_off, "关空调联动",
             "将向车辆下发「熄火」指令；扫码通道底层为 CLOSEAIR（关空调指令），实测可联动车辆熄火。",
-            "部分车型只关空调、不动发动机；下发后本地会记住已熄火状态，点「刷新车况」可核对真实电源档位。" +
+            "部分车型只关空调、不动发动机；下发后本地会记住已熄火状态，下拉页面可核对真实电源档位。" +
                 "请勿连续频繁下发。")
     }
 
@@ -1888,7 +2023,7 @@ class MainActivity : Activity() {
         ch.addView(label("远程控制", 17f, TEXT, bold = true), lpWeight(1f))
         ch.addView(label("点击卡片二次确认", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
         ctrl.addView(ch)
-        ctrl.addView(label("经比亚迪云端下发，后备箱与车窗按当前状态切换动作；状态未知时请先刷新车况。请勿连续频繁下发。", 11.5f, SUB)
+        ctrl.addView(label("经比亚迪云端下发，后备箱与车窗按当前状态切换动作；状态未知时请先下拉刷新。请勿连续频繁下发。", 11.5f, SUB)
             .apply { setPadding(0, 5.dp, 0, 0) })
         if (!canCtrl) {
             ctrl.addView(label("尚未扫码授权或登录已失效，授权后即可使用", 11.5f, RED, bold = true)
@@ -2036,7 +2171,7 @@ class MainActivity : Activity() {
             PermissionHub.restoreNotifyListener(this) { ok ->
                 runCatching {
                     if (!isFinishing) {
-                        Toast.makeText(this, if (ok) "通知监听已恢复 ✓" else "系统仍未绑定监听，授权条目见上方自检", Toast.LENGTH_SHORT).show()
+                        if (!ok) Toast.makeText(this, "系统仍未绑定监听，授权条目见上方自检", Toast.LENGTH_SHORT).show()
                         render()
                     }
                 }
@@ -2137,8 +2272,9 @@ class MainActivity : Activity() {
         cj.addView(label(jStatus, 13f, if (jcfg.isReady) GREEN else SUB)
             .apply { setPadding(0, 8.dp, 0, 6.dp) })
         cj.addView(label(
-            "在坚果云网页版「安全选项 → 第三方应用管理」生成应用密码。配置后：打开 App 自动刷新车况并与坚果云比对合并；" +
-                "充电记录有增删改时自动上传备份，无改动不上传；手动「覆盖云端」以本地为准直接覆盖、不合并；历史行程以车机为准，手机仅下载查看。",
+            "在坚果云网页版「安全选项 → 第三方应用管理」生成应用密码。配置后：打开 App 或回前台自动刷新车况并与坚果云比对合并，" +
+                "其他页面下拉只同步本页相关内容；充电记录有增删改时自动上传备份，无改动不上传；手动「覆盖云端」以本地为准直接覆盖、不合并；" +
+                "历史行程以车机为准，手机仅下载查看。",
             12f, SUB
         ).apply { setPadding(0, 0, 0, 10.dp) })
         val jr1 = row()
@@ -2190,15 +2326,17 @@ class MainActivity : Activity() {
             startQr()
         }, lpWeight(1f).apply { rightMargin = 8.dp })
         ar.addView(action("清空充电记录", false) {
-            AlertDialog.Builder(this)
-                .setTitle("清空充电记录")
-                .setMessage("将删除本机所有充电明细与采样事件，且不可恢复。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("确认清空") { _, _ ->
-                    ChargeStore.clearRecords()
-                    Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show()
-                    render()
-                }.show()
+            styledDialog(
+                eyebrow = "数据清理",
+                title = "清空充电记录",
+                desc = "将删除本机所有充电明细与采样事件，且不可恢复。",
+                primary = "确认清空",
+                danger = true
+            ) {
+                ChargeStore.clearRecords()
+                Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show()
+                render()
+            }
         }, lpWeight(1f))
         c3.addView(ar)
         page.addView(c3)
@@ -2562,7 +2700,7 @@ class MainActivity : Activity() {
         val cfg = JianguoyunConfig.get()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20.dp, 12.dp, 20.dp, 4.dp)
+            setPadding(0, 0, 0, 4.dp)
         }
         fun field(hint: String, value: String, password: Boolean = false): EditText =
             EditText(this).apply {
@@ -2588,21 +2726,21 @@ class MainActivity : Activity() {
             11.5f, SUB
         ).apply { setPadding(0, 10.dp, 0, 4.dp) })
 
-        AlertDialog.Builder(this)
-            .setTitle("坚果云 WebDAV 配置")
-            .setView(box)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("保存") { _, _ ->
-                JianguoyunConfig.save(
-                    serverEt.text.toString(),
-                    accountEt.text.toString(),
-                    passEt.text.toString(),
-                    pathEt.text.toString()
-                )
-                Toast.makeText(this, "坚果云配置已保存", Toast.LENGTH_SHORT).show()
-                render()
-            }
-            .show()
+        styledDialog(
+            eyebrow = "坚果云同步",
+            title = "坚果云 WebDAV 配置",
+            content = box,
+            primary = "保存"
+        ) {
+            JianguoyunConfig.save(
+                serverEt.text.toString(),
+                accountEt.text.toString(),
+                passEt.text.toString(),
+                pathEt.text.toString()
+            )
+            Toast.makeText(this, "坚果云配置已保存", Toast.LENGTH_SHORT).show()
+            render()
+        }
     }
 
     /** 后台执行坚果云 WebDAV 操作，统一显示进度并弹出结果通知。 */
@@ -2673,10 +2811,62 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 下拉刷新：按当前页面只同步相关内容，不触发其它页面的网络请求；结果汇总为一条提示。 */
+    private fun onPullRefresh() {
+        val successBase = when (tab) {
+            TAB_RECORDS -> "已同步车况与充电记录"
+            TAB_TRIPS -> "历史行程已同步"
+            TAB_STATUS -> "车况已更新"
+            else -> {
+                scrollView?.finishRefresh()
+                return
+            }
+        }
+        beginBatchToast(successBase)
+        when (tab) {
+            TAB_RECORDS -> {
+                readBrief(silent = false)
+                ChargeAutoSync.syncOnLaunch()
+            }
+            TAB_TRIPS -> syncCarTrips(true)
+            TAB_STATUS -> readBrief(silent = false)
+            else -> Unit
+        }
+        waitNetIdle {
+            finishBatchToast()
+            scrollView?.finishRefresh()
+        }
+    }
+
+    private fun waitNetIdle(onDone: () -> Unit) {
+        handler.post(object : Runnable {
+            override fun run() {
+                val busy = synchronized(netTasks) { netTasks.isNotEmpty() }
+                if (busy) handler.postDelayed(this, 150L) else onDone()
+            }
+        })
+    }
+
+    /**
+     * 冷启动与后台切前台的统一数据对齐：车况快照 + 坚果云充电记录 + 车机历史行程。
+     * 20 秒短时防抖，避免启动瞬间和频繁切前台重复请求；行程下载内部另有 30 秒节流。
+     * 车况走静默刷新：仅当云端快照确实新于本地覆盖时才解除本地控制态，不冲掉刚下发的云控状态。
+     */
+    private fun syncOnForeground(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastForegroundSyncAt < 20_000L) return
+        lastForegroundSyncAt = now
+        readBrief(silent = true)
+        ChargeAutoSync.syncOnLaunch()
+        syncCarTrips(false)
+        runCatching { tripRows = CarTripStore.load() }
+        render()
+    }
+
     /** silent=true 用于启动自动刷新：未授权/失败静默跳过，不弹提示。 */
     private fun readBrief(silent: Boolean = false) {
         if (silent && (!WatchCloud.hasSession() || WatchCloud.isLoginLost())) return
-        val netId = beginNet(if (silent) "启动自动刷新车况" else "刷新车况")
+        val netId = beginNet(if (silent) "自动刷新车况" else "刷新车况")
         if (!silent) {
             briefLoading = true
             briefMsg = "正在向云端请求实时车况…"
@@ -2728,7 +2918,6 @@ class MainActivity : Activity() {
             return
         }
         val ui = ctrlUi(cmd)
-        val iconRes = ui.icon
         val detail = ui.detail
         val winSwitch = cmd == WatchControl.Cmd.CLOSEWINDOW || cmd == WatchControl.Cmd.DOWNWINDOW
         val tip = "指令经比亚迪云端下发，本通道不返回执行终态，结果显示「已下发」。" + ui.tip +
@@ -2740,18 +2929,9 @@ class MainActivity : Activity() {
             (layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
         }
 
-        // 标题行：指令图标 + 标题 + 关闭
-        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        val iconBox = LinearLayout(this).apply {
-            background = round(TINT, 10f)
-            setPadding(9.dp, 9.dp, 9.dp, 9.dp)
-        }
-        iconBox.addView(ImageView(this).apply {
-            setImageResource(iconRes)
-            drawable?.setTint(ACCENT)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }, LinearLayout.LayoutParams(22.dp, 22.dp))
-        head.addView(iconBox, lpWrap().apply { rightMargin = 12.dp })
+        // 标题行：蓝色小标签 + 标题 + 关闭
+        c.addView(label("远程控制", 12f, ACCENT, bold = true))
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 4.dp, 0, 0) }
         head.addView(label("确认${cmd.title}？", 18f, TEXT, bold = true), lpWeight(1f))
         head.addView(ghost("✕", SUB) { dialog.dismiss() }, lpWrap())
         c.addView(head)
@@ -2767,10 +2947,11 @@ class MainActivity : Activity() {
 
         // 底部按钮：车窗给「关车窗 / 车窗透气」二选一（当前卡片推荐的动作高亮），其余为取消 / 确认下发
         fun dlgBtn(text: String, primary: Boolean, click: (View) -> Unit): TextView =
-            label(text, 13f, if (primary) Color.WHITE else TEXT, bold = true).apply {
+            label(text, 12.5f, if (primary) Color.WHITE else ACCENT, bold = true).apply {
                 gravity = Gravity.CENTER
-                setPadding(8.dp, 11.dp, 8.dp, 11.dp)
-                background = round(if (primary) ACCENT else SOFT, 10f)
+                isSingleLine = true
+                setPadding(6.dp, 10.dp, 6.dp, 10.dp)
+                background = round(if (primary) ACCENT else TINT, 10f)
                 setOnClickListener(click)
             }
         val btns = row().apply { setPadding(0, 18.dp, 0, 0) }
@@ -2837,7 +3018,12 @@ class MainActivity : Activity() {
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 val r = withContext(Dispatchers.IO) { WatchControl.send(cmd) }
-                if (r.ok && cmd != WatchControl.Cmd.LOCK) {
+                if (!r.ok) {
+                    ctrlMsg = r.detail
+                    netToast("${cmd.title}下发失败", ctrlMsg, false)
+                    return@launch
+                }
+                if (cmd != WatchControl.Cmd.LOCK) {
                     // 合并写入本地状态覆盖，避免连续下发互相覆盖；下发后短暂冷却防连点发反指令
                     val at = System.currentTimeMillis()
                     val patch = JSONObject(ctrlOverride?.toString() ?: "{}")
@@ -2865,29 +3051,41 @@ class MainActivity : Activity() {
                         ChargeStore.saveCtrlOverride(patch, at)
                     }
                     ctrlCooldownUntil = at + CTRL_COOLDOWN_MS
-                    ctrlMsg = r.detail + if (patch.length() > 0)
-                        " · 已记住本地状态，刷新车况后以云端为准" else ""
                 } else {
-                    ctrlMsg = r.detail
+                    ctrlCooldownUntil = System.currentTimeMillis() + CTRL_COOLDOWN_MS
                 }
-                if (!(r.ok && cmd == WatchControl.Cmd.LOCK)) ctrlBusy = null
+                ctrlMsg = r.detail
                 render()
-                if (r.ok && cmd == WatchControl.Cmd.LOCK) {
-                    ctrlMsg = "锁车已下发，正在拉车况复核…"
-                    stepNet(netId, "锁车后复核车况")
-                    render()
-                    // 复核期间保持卡片禁用，防止连点；复核约 1~5 秒，锁好立即返回
-                    val locked = withContext(Dispatchers.IO) { WatchControl.verifyLock(sentAt) }
-                    ctrlMsg = when (locked) {
-                        true -> "锁车已下发 · 车况复核：已上锁"
-                        false -> "锁车已下发 · 车况复核：未看到上锁，请确认车辆状态"
-                        null -> "锁车已下发 · 未取得车况判据，请留意车辆状态"
-                    }
-                    netToast("锁车已下发", ctrlMsg, locked != false)
-                } else {
-                    netToast(if (r.ok) "${cmd.title}已下发" else "${cmd.title}下发失败",
-                        ctrlMsg, r.ok)
+                if (cmd == WatchControl.Cmd.FIND) {
+                    netToast("寻车已下发", ctrlMsg, true)
+                    return@launch
                 }
+                // 下发成功后自动拉新鲜车况复核并转正（含锁车联动升窗）
+                ctrlMsg = "${cmd.title}已下发，正在拉车况复核…"
+                stepNet(netId, "${cmd.title}后复核车况")
+                render()
+                val v = withContext(Dispatchers.IO) { WatchControl.verify(cmd, sentAt) }
+                val snap = v.snapshot
+                if (snap == null) {
+                    ctrlMsg = "${cmd.title}已下发 · 未取得新鲜车况，请稍后手动刷新"
+                } else if (v.matched == true) {
+                    briefJson = snap
+                    ChargeEngine.handleSnapshot(snap, "${cmd.title}复核")
+                    ctrlOverride = null
+                    ctrlOverrideAt = 0L
+                    ChargeStore.clearCtrlOverride()
+                    ctrlMsg = "${cmd.title}已下发 · 车况复核：已生效"
+                } else {
+                    val expected = if (cmd == WatchControl.Cmd.LOCK) null else ctrlOverride
+                    val cleared = mergeFreshSnapshot(snap, expected)
+                    ctrlMsg = when {
+                        cleared && ctrlOverride == null -> "${cmd.title}已下发 · 车况复核：状态已同步"
+                        cleared -> "${cmd.title}已下发 · 车况复核：部分状态已同步，其余以本地状态显示"
+                        v.matched == false -> "${cmd.title}已下发 · 车况复核：暂未看到变化，以本地状态显示"
+                        else -> "${cmd.title}已下发 · 未取得车况判据，以本地状态显示"
+                    }
+                }
+                netToast("${cmd.title}已下发", ctrlMsg, true)
                 render()
                 val remain = ctrlCooldownUntil - System.currentTimeMillis()
                 if (remain > 0) {
@@ -3034,6 +3232,71 @@ class MainActivity : Activity() {
             setColor(fill)
             cornerRadius = radius * resources.displayMetrics.density
             if (stroke != Color.TRANSPARENT) setStroke(1.dp, stroke)
+        }
+
+    /**
+     * 统一弹窗骨架：蓝色小标签 + 粗体主标题 + 灰字说明 + 可选内容区 + 全宽主按钮 + 取消。
+     * 全 App 确认、输入、列表弹框共用同一视觉语言，按钮强制单行。
+     */
+    private fun styledDialog(
+        eyebrow: String,
+        title: String,
+        desc: String? = null,
+        content: View? = null,
+        primary: String? = null,
+        danger: Boolean = false,
+        cancelable: Boolean = true,
+        onPrimary: ((AlertDialog) -> Unit)? = null,
+        onDismiss: (() -> Unit)? = null
+    ): AlertDialog {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20.dp, 18.dp, 20.dp, 12.dp)
+        }
+        box.addView(label(eyebrow, 12f, if (danger) RED else ACCENT, bold = true))
+        box.addView(label(title, 18f, TEXT, bold = true).apply { setPadding(0, 4.dp, 0, 0) })
+        if (!desc.isNullOrEmpty()) {
+            box.addView(label(desc, 12.5f, SUB).apply { setPadding(0, 7.dp, 0, 0) })
+        }
+        if (content != null) {
+            box.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = 14.dp })
+        }
+        val dlg = AlertDialog.Builder(this).setView(box).setCancelable(cancelable)
+            .setOnDismissListener { onDismiss?.invoke() }.create()
+        val mainBtn = if (primary == null) {
+            ghost("完成") { dlg.dismiss() }.apply { isSingleLine = true; setPadding(0, 8.dp, 0, 0) }
+        } else {
+            label(primary, 13.5f, Color.WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(14.dp, 10.dp, 14.dp, 10.dp)
+                background = round(if (danger) RED else ACCENT, 10f)
+                isSingleLine = true
+                setOnClickListener {
+                    dlg.dismiss()
+                    onPrimary?.invoke(dlg)
+                }
+            }
+        }
+        box.addView(mainBtn, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = 16.dp })
+        if (primary != null) {
+            box.addView(ghost("取消") { dlg.dismiss() }.apply { isSingleLine = true; setPadding(0, 6.dp, 0, 0) },
+                LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        dlg.show()
+        return dlg
+    }
+
+    /** 弹窗内统一圆角列表行。 */
+    private fun dialogRow(text: String, click: () -> Unit): TextView =
+        label(text, 13.5f, TEXT).apply {
+            setPadding(14.dp, 11.dp, 14.dp, 11.dp)
+            background = round(SOFT, 10f)
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = 8.dp }
+            setOnClickListener { click() }
         }
 
     /** 柔和投影 + 纯白圆角卡，接近原生分组列表的轻盈质感。 */
