@@ -10,10 +10,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 import android.text.InputType;
@@ -86,6 +84,7 @@ public class MainActivity extends Activity {
     private long updateCur, updateTotal;
     private final AtomicBoolean updateCanceled = new AtomicBoolean(false);
     private boolean updateQuietChecked = false;
+    private boolean pendingInstallAfterGrant = false;
     private List<TripRecord> cachedTrips = new java.util.ArrayList<>();
     private int shownCount = PAGE_SIZE;
 
@@ -113,6 +112,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingInstallAfterGrant && !AppUpdater.needsInstallPermission(this)) {
+            pendingInstallAfterGrant = false;
+            File apk = AppUpdater.apkFile(this);
+            if (apk.isFile() && AppUpdater.install(this, apk)) {
+                if (updateRelease != null && updateRelease.tag != null && !updateRelease.tag.isEmpty()) {
+                    AppUpdater.markIgnored(this, updateRelease.tag);
+                }
+                updateState = "downloaded";
+                renderUpdate();
+                Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
+            }
+        }
         refreshStatus();
     }
 
@@ -372,10 +383,6 @@ public class MainActivity extends Activity {
                 text = "安装包已下载，请在系统安装界面确认完成更新";
                 color = GREEN;
                 break;
-            case "waiting_install":
-                text = "需先允许安装未知应用：系统设置 → 应用 → 车机行程同步";
-                color = ORANGE;
-                break;
             default:
                 text = "可检查云端是否有新版本";
                 break;
@@ -415,20 +422,8 @@ public class MainActivity extends Activity {
         } else if ("error".equals(updateState)) {
             primary = button("重试", true, this::downloadUpdate);
             secondary = button("检查更新", false, () -> checkUpdate(false));
-        } else if ("waiting_install".equals(updateState)) {
-            primary = button("去授权", true, () -> {
-                if (Build.VERSION.SDK_INT >= 26) {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:" + getPackageName())));
-                    } catch (Throwable ignored) {
-                        startActivity(new Intent(Settings.ACTION_SETTINGS));
-                    }
-                }
-            });
-            secondary = button("重新安装", false, this::downloadUpdate);
         } else if ("downloaded".equals(updateState)) {
-            primary = button("重新安装", true, this::downloadUpdate);
+            primary = button("再次安装", true, this::installDownloadedUpdate);
             secondary = button("检查更新", false, () -> checkUpdate(false));
         } else {
             primary = button("检查更新", false, () -> checkUpdate(false));
@@ -525,18 +520,47 @@ public class MainActivity extends Activity {
                     return;
                 }
                 boolean launched = AppUpdater.install(this, file);
+                AppUpdater.markIgnored(this, rel.tag);
+                updateState = "downloaded";
                 if (launched) {
-                    AppUpdater.markIgnored(this, rel.tag);
-                    updateState = "downloaded";
-                    renderUpdate();
-                    Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
+                    if (AppUpdater.needsInstallPermission(this)) {
+                        pendingInstallAfterGrant = true;
+                        renderUpdate();
+                        Toast.makeText(this, "已拉起系统安装，若提示需授权，开启后会自动继续安装", Toast.LENGTH_LONG).show();
+                    } else {
+                        renderUpdate();
+                        Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
+                    }
                 } else {
-                    updateState = "waiting_install";
+                    pendingInstallAfterGrant = true;
+                    AppUpdater.openInstallPermissionSettings(this);
                     renderUpdate();
-                    Toast.makeText(this, "请先允许安装未知应用", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "已打开安装权限设置，开启允许安装后会自动继续安装", Toast.LENGTH_LONG).show();
                 }
             });
         }, "car-update-download").start();
+    }
+
+    private void installDownloadedUpdate() {
+        File apk = AppUpdater.apkFile(this);
+        if (!apk.isFile()) {
+            downloadUpdate();
+            return;
+        }
+        if (AppUpdater.install(this, apk)) {
+            if (updateRelease != null && updateRelease.tag != null && !updateRelease.tag.isEmpty()) {
+                AppUpdater.markIgnored(this, updateRelease.tag);
+            }
+            updateState = "downloaded";
+            if (AppUpdater.needsInstallPermission(this)) pendingInstallAfterGrant = true;
+            renderUpdate();
+            Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
+        } else {
+            pendingInstallAfterGrant = true;
+            AppUpdater.openInstallPermissionSettings(this);
+            renderUpdate();
+            Toast.makeText(this, "已打开安装权限设置，开启允许安装后会自动继续安装", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void cancelUpdateDownload() {

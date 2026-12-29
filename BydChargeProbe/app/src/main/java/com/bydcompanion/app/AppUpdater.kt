@@ -206,17 +206,38 @@ object AppUpdater {
         }
     }
 
-    /** 返回 true 表示已拉起系统安装界面；false 表示缺少安装未知应用权限，需先去设置授权。 */
+    /** Android 8+ 是否仍需要开启「安装未知应用」授权。 */
+    fun needsInstallPermission(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()
+
+    /** 打开系统「安装未知应用」授权页，仅作系统安装被拦截时的兜底。 */
+    fun openInstallPermissionSettings(ctx: Context) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26) ctx.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            runCatching {
+                ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+
+    /** 直接调用系统安装界面；不预先拦截权限，由系统安装器自行处理授权。 */
     fun install(ctx: Context, apk: File): Boolean {
         if (!apk.isFile) return false
-        if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) return false
         val uri: Uri = UpdateProvider.uriFor(ctx, apk)
         val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
             setData(uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, ctx.packageName)
         }
-        ctx.startActivity(intent)
-        return true
+        return try {
+            ctx.startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            false
+        }
     }
 }
