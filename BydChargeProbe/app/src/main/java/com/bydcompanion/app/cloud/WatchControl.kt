@@ -21,8 +21,8 @@ import org.json.JSONObject
  *
  * 已知限制（3.20.11 实测定案）：比亚迪 HTTP 这个通道普遍回空 {}，不下发执行终态
  * （官方 App 靠 MQTT 推送）。所以结果如实显示「已下发」，绝不谎报「已成功」；
- * 锁车下发后约 1.2 秒起由 [verifyLock] 快速拉新鲜车况复核四门门锁（2 = 已上锁），
- * 判出已上锁立即返回，不必死等 6 秒。
+ * 下发后约 1.2 秒起由 [verify] 拉下发后的新鲜车况复核目标状态，并把整份快照一并返回，
+ * 供界面按字段转正（含锁车联动自动升窗等联动变化），判出生效立即返回、不必死等。
  */
 object WatchControl {
 
@@ -73,6 +73,16 @@ object WatchControl {
 
     private val LOCK_KEYS = arrayOf(
         "leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock"
+    )
+    private val WINDOW_KEYS = arrayOf(
+        "leftFrontWindow", "rightFrontWindow", "leftRearWindow", "rightRearWindow"
+    )
+
+    /** 下发后复核结果：matched 判目标状态，snapshot 为拉到的下发后新鲜车况（可用于转正联动变化）。 */
+    data class VerifyOutcome(
+        val matched: Boolean?,
+        val snapshot: JSONObject?,
+        val detail: String
     )
 
     @Volatile private var appCtx: Context? = null
@@ -169,37 +179,62 @@ object WatchControl {
         }
     }
 
+    private fun validInt(d: JSONObject, key: String): Int? {
+        val n = d.opt(key)?.toString()?.trim()?.toIntOrNull() ?: return null
+        return if (n < 0 || n == 999 || n == -999) null else n
+    }
+
+    /** 按指令判定新鲜快照里的目标状态；缺判据字段返回 null。 */
+    private fun stateMatched(cmd: Cmd, d: JSONObject): Boolean? {
+        val locks = LOCK_KEYS.map { validInt(d, it) }
+        val wins = WINDOW_KEYS.map { validInt(d, it) }
+        return when (cmd) {
+            Cmd.LOCK -> if (locks.all { it != null }) locks.all { it == 2 } else null
+            Cmd.UNLOCK -> if (locks.all { it != null }) locks.all { it != 2 } else null
+            Cmd.CLOSEWINDOW -> if (wins.all { it != null }) wins.all { it == 1 } else null
+            Cmd.DOWNWINDOW -> if (wins.all { it != null }) wins.all { it == 5 } else null
+            Cmd.OPENTRUNK -> validInt(d, "trunkLid")?.let { it == 1 }
+            Cmd.CLOSETRUNK -> validInt(d, "trunkLid")?.let { it == 0 }
+            Cmd.OFF -> validInt(d, "powerGear")?.let { it == 1 }
+            Cmd.FIND -> null
+        }
+    }
+
     /**
-     * 下发后约 1.2 秒起快速拉新鲜车况复核四门门锁（2 = 已锁），判出已上锁立即返回。
-     * 最多试 [LOCK_VERIFY_TRIES] 次、每次间隔 1.2 秒（约 1.2~5 秒），避免原来死等 6 秒。
+     * 下发后约 1.2 秒起快速拉新鲜车况复核目标状态，判出生效立即返回。
+     * 最多试 [LOCK_VERIFY_TRIES] 次、每次间隔 1.2 秒（约 1.2~5 秒），避免死等。
      * minTimeMs 用 sentAtMs - 1000L：既只认下发后的新快照（避免旧快照误报），
      * 也容忍 1 秒的秒级时间戳/设备时钟误差。
-     * @return true=已上锁 / false=有判据但未上锁 / null=无判据（字段没上报或拉不到车况）
+     * 无论是否命中，只要拉到了新鲜快照就一并返回，供界面同步锁车联动升窗等变化。
      */
-    suspend fun verifyLock(sentAtMs: Long): Boolean? = withContext(Dispatchers.IO) {
+    suspend fun verify(cmd: Cmd, sentAtMs: Long): VerifyOutcome = withContext(Dispatchers.IO) {
+        if (cmd == Cmd.FIND) return@withContext VerifyOutcome(null, null, "寻车无状态判据")
         var hasEvidence = false
-        var lastLocked = false
+        var lastSnapshot: JSONObject? = null
         for (i in 0 until LOCK_VERIFY_TRIES) {
             delay(if (i == 0) LOCK_VERIFY_FIRST_MS else LOCK_VERIFY_GAP_MS)
             try {
                 val d = WatchCloud.brief(minTimeMs = sentAtMs - 1000L, pollMax = 2)
-                val vals = LOCK_KEYS.map { k ->
-                    val n = d.opt(k)?.toString()?.trim()?.toIntOrNull()
-                    if (n == null || n < 0 || n == 999) null else n
-                }
-                if (vals.all { it == null }) {
-                    AppLog.add("[$TAG] 锁车复核第 ${i + 1} 次：车况未上报四门门锁，判据不足")
-                    continue
-                }
-                hasEvidence = true
-                val locked = vals.all { it == 2 }
-                lastLocked = locked
-                AppLog.add("[$TAG] 锁车复核第 ${i + 1} 次：${if (locked) "已上锁" else "未全部上锁"} $vals")
-                if (locked) return@withContext true
+                lastSnapshot = d
+                val matched = stateMatched(cmd, d)
+                if (matched != null) hasEvidence = true
+                AppLog.add("[$TAG] ${cmd.title}复核第 ${i + 1} 次：" +
+                    when (matched) {
+                        true -> "已生效"
+                        false -> "未看到目标状态"
+                        null -> "判据不足（字段未上报）"
+                    })
+                if (matched == true) return@withContext VerifyOutcome(true, d, "已生效")
             } catch (t: Throwable) {
-                AppLog.add("[$TAG] 锁车复核第 ${i + 1} 次未取到新鲜车况：${t.message}")
+                AppLog.add("[$TAG] ${cmd.title}复核第 ${i + 1} 次未取到新鲜车况：${t.message}")
             }
         }
-        if (hasEvidence) false else null
+        VerifyOutcome(
+            if (hasEvidence) false else null,
+            lastSnapshot,
+            if (hasEvidence) "暂未看到目标状态" else "未取得新鲜车况判据"
+        )
     }
+
+    suspend fun verifyLock(sentAtMs: Long): VerifyOutcome = verify(Cmd.LOCK, sentAtMs)
 }
