@@ -29,7 +29,7 @@ class PullRefreshScrollView @JvmOverloads constructor(
     var onPullRefresh: (() -> Unit)? = null
     /** 设置页只需按钮操作，关闭下拉手势。 */
     var pullEnabled = true
-    /** 行程页到底部时加载下一页。 */
+    /** 充电记录 / 历史行程页到底部时加载下一页。 */
     var onLoadMore: (() -> Unit)? = null
     var loadMoreEnabled = false
 
