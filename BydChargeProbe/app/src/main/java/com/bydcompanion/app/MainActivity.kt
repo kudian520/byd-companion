@@ -291,6 +291,7 @@ class MainActivity : Activity() {
         JianguoyunConfig.init(this)
         CarTripStore.init(this)
         FuelStore.init(this)
+        FuelEngine.init(this)
         ChargeEngine.init(this)
         ChargeAutoSync.init(this)
         ChargePollService.ensureRunning(this)
@@ -302,6 +303,7 @@ class MainActivity : Activity() {
                 netToast(title, body, ok, manual)
         }
         tripRows = CarTripStore.load()
+        FuelStore.recalcUsedLiters()
         if (briefJson == null) briefJson = ChargeStore.lastSnapshot()
         val ov = ChargeStore.ctrlOverride()
         ctrlOverrideAt = ov?.first ?: 0L
@@ -557,6 +559,7 @@ class MainActivity : Activity() {
         runCatching {
             registerReceiver(updateReceiver, IntentFilter().apply {
                 addAction(ChargeEngine.ACTION_UPDATED)
+                addAction(FuelEngine.ACTION_UPDATED)
                 addAction(ChargePollService.ACTION_STATE)
             })
         }
@@ -868,8 +871,33 @@ class MainActivity : Activity() {
             info.addView(kvCol("燃油续航", fmtKm(num(json, "oilEndurance")), 15f), lpWeight(1f))
             info.addView(kvCol("云端时间", cloudTimeText(json), 13f), lpWeight(1.2f))
             c.addView(info)
-            c.addView(label("加油记录手动补录；金额 / 升数 / 单价填任意两项即可自动算第三项。",
-                11.5f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
+            val p = FuelEngine.pending()
+            val busyNow = FuelEngine.isBusy()
+            val startOilTxt = if (p?.startOilPct == null) "--" else String.format("%.1f", p.startOilPct)
+            c.addView(label(
+                when {
+                    busyNow -> "正在获取云端最新快照…"
+                    p != null -> "加油进行中 · ${ChargeStore.fmt("MM-dd HH:mm").format(Date(p.startMs))} 开始 · " +
+                        "起始油量 $startOilTxt% · 总里程 ${fmtKm(p.startOdo)} km"
+                    else -> "点「开始加油」记下起始油量与里程，加完再点「结束加油」自动生成记录；缺失字段可在列表编辑补录。"
+                }, 11.5f, if (p != null || busyNow) ACCENT else SUB
+            ).apply { setPadding(0, 10.dp, 0, 0) })
+
+            val fuelBtnRow = row().apply { setPadding(0, 10.dp, 0, 0) }
+            val fb = briefJson ?: ChargeStore.lastSnapshot()
+            if (p == null) {
+                fuelBtnRow.addView(action(if (busyNow) "正在读取快照…" else "开始加油", true) {
+                    FuelEngine.toggle(this@MainActivity, fb)
+                }, lpWeight(1f))
+            } else {
+                fuelBtnRow.addView(action(if (busyNow) "正在获取最新快照…" else "结束加油", true) {
+                    FuelEngine.toggle(this@MainActivity, fb)
+                }, lpWeight(1f).apply { rightMargin = 8.dp })
+                fuelBtnRow.addView(action("取消", false) {
+                    FuelEngine.cancel()
+                }, lpWrap())
+            }
+            c.addView(fuelBtnRow)
             page.addView(c)
         }
 
@@ -1296,6 +1324,15 @@ class MainActivity : Activity() {
         run.addView(kvCol("HEV行驶", runKm(r.runHev), 13.5f, ACCENT), lpWeight(1f))
         detailBox.addView(run)
 
+        detailBox.addView(label("距上次加油期间耗油（L）", 11.5f, ACCENT, bold = true)
+            .apply { setPadding(0, 12.dp, 0, 2.dp) })
+        detailBox.addView(label(
+            if (r.usedLiters == null) "—"
+            else String.format("%.2f L", r.usedLiters) +
+                r.usedSrc.takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty(),
+            15f, ACCENT, bold = true
+        ).apply { setPadding(0, 4.dp, 0, 0) })
+
         if (r.note.isNotEmpty()) {
             detailBox.addView(label("备注：${r.note}", 12f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
         }
@@ -1499,6 +1536,15 @@ class MainActivity : Activity() {
         refreshRun()
         form.addView(runPreview.apply { setPadding(0, 8.dp, 0, 0) })
 
+        val etUsed = field(
+            r.usedLiters?.takeIf { r.usedSrc == "手动" }?.let { numTxt(it, 2) },
+            "期间耗油 (L)（留空自动统计）", true
+        )
+        form.addView(label(
+            "上次加油至本次加油之间的耗油量：优先累加车机行程油耗，缺行程时按油表百分比估算；填数字则固定为手动值。",
+            11f, SUB
+        ).apply { setPadding(0, 6.dp, 0, 0) })
+
         section("加油站与备注")
         val etPlace = field(r.place, "加油站（如：中国石化 XX 站）", presetKey = PresetManager.FUEL_PLACE)
         val etGrade = field(r.grade, "油品标号（如：92# / 95#）", presetKey = PresetManager.FUEL_GRADE)
@@ -1520,6 +1566,7 @@ class MainActivity : Activity() {
                 return@action
             }
             val inf = FuelStore.inferFuel(numOf(etLiters.text), numOf(etFee.text), numOf(etPrice.text))
+            val usedManual = numOf(etUsed.text)
             val out = r.copy(
                 startMs = at,
                 liters = inf.liters,
@@ -1530,6 +1577,8 @@ class MainActivity : Activity() {
                 startOdo = numOf(etOdo.text),
                 startEvOdo = numOf(etEv.text),
                 startHevOdo = numOf(etHev.text),
+                usedLiters = usedManual,
+                usedSrc = if (usedManual != null) "手动" else "",
                 place = etPlace.text.toString().trim(),
                 grade = etGrade.text.toString().trim(),
                 note = etNote.text.toString().trim(),
@@ -3075,7 +3124,7 @@ class MainActivity : Activity() {
 
         val c2 = card()
         c2.addView(label("车辆参数", 15f, TEXT, bold = true))
-        c2.addView(label("电池容量用于按充电前后电量差估算桩端度数；损耗补偿折算充电桩/电表与进电池净电量的差（默认 8%，可调 0~30%，不影响手填度数）。默认油价仅用于加油记录只填一项时的自动推算。",
+        c2.addView(label("电池容量用于按充电前后电量差估算桩端度数；损耗补偿折算充电桩/电表与进电池净电量的差（默认 8%，可调 0~30%，不影响手填度数）。默认油价用于加油记录推算金额；油箱容积用于「开始/结束加油」按油量百分比差估算升数（海狮 05 DM-i 默认 65 L）。",
             12f, SUB).apply { setPadding(0, 6.dp, 0, 10.dp) })
         val cap = row().apply { gravity = Gravity.CENTER_VERTICAL }
         cap.addView(label("容量 (kWh)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
@@ -3146,6 +3195,29 @@ class MainActivity : Activity() {
             }
         }, lpWrap().apply { leftMargin = 8.dp })
         c2.addView(fuelPrice)
+
+        val tank = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 10.dp, 0, 0) }
+        tank.addView(label("油箱容积 (L)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
+        val tankEdit = EditText(this).apply {
+            setText(String.format("%.0f", FuelEngine.tankLiters()))
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 14f
+            setTextColor(TEXT)
+            setPadding(10.dp, 6.dp, 10.dp, 6.dp)
+            background = round(SOFT, 10f)
+        }
+        tank.addView(tankEdit, LinearLayout.LayoutParams(120.dp, ViewGroup.LayoutParams.WRAP_CONTENT))
+        tank.addView(action("保存", true) {
+            val v = tankEdit.text?.toString()?.toDoubleOrNull()
+            if (v != null && v in 20.0..200.0) {
+                FuelEngine.setTankLiters(v)
+                Toast.makeText(this, "已保存油箱容积：$v L", Toast.LENGTH_SHORT).show()
+                render()
+            } else {
+                Toast.makeText(this, "请输入 20 ~ 200 之间的容积", Toast.LENGTH_SHORT).show()
+            }
+        }, lpWrap().apply { leftMargin = 8.dp })
+        c2.addView(tank)
         page.addView(c2)
 
         val cp = card()

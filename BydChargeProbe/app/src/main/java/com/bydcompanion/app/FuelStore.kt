@@ -15,7 +15,7 @@ import java.util.Date
  */
 object FuelStore {
     private const val DB_NAME = "byd_fuel_records.db"
-    private const val DB_VER = 1
+    private const val DB_VER = 2
     private const val KEY_DEFAULT_PRICE = "fuel_default_price"
     const val DEFAULT_PRICE = 7.50
 
@@ -33,6 +33,8 @@ object FuelStore {
         val runTotal: Double? = null,
         val runEv: Double? = null,
         val runHev: Double? = null,
+        val usedLiters: Double? = null,
+        val usedSrc: String = "",
         val place: String = "",
         val grade: String = "",
         val note: String = "",
@@ -85,11 +87,17 @@ object FuelStore {
                     "start_oil_pct REAL, end_oil_pct REAL," +
                     "start_odo REAL, start_ev_odo REAL, start_hev_odo REAL," +
                     "run_total REAL, run_ev REAL, run_hev REAL," +
+                    "used_liters REAL, used_src TEXT," +
                     "place TEXT, grade TEXT, note TEXT, src TEXT)"
             )
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldV: Int, newV: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldV: Int, newV: Int) {
+            if (oldV < 2) {
+                runCatching { db.execSQL("ALTER TABLE fuel_records ADD COLUMN used_liters REAL") }
+                runCatching { db.execSQL("ALTER TABLE fuel_records ADD COLUMN used_src TEXT") }
+            }
+        }
     }
 
     fun init(ctx: Context) {
@@ -244,6 +252,48 @@ object FuelStore {
             if (r.startEvOdo != null) prevEv = r.startEvOdo
             if (r.startHevOdo != null) prevHev = r.startHevOdo
         }
+        recalcUsedLiters()
+    }
+
+    /**
+     * 重算「上次加油 → 本次加油期间耗了多少升油」：
+     * C 优先：筛选落在 [上次.startMs, 本次.startMs] 的车机行程，累加真实 fuel_l（来源标记「行程统计」）；
+     * A 兜底：无行程油耗数据时按 (上次.endOilPct - 本次.startOilPct) × 油箱容积估算（「油表估算」）；
+     * 手动填写的值（used_src="手动"）不自动覆盖。车机行程同步后也应调用本方法。
+     */
+    fun recalcUsedLiters() {
+        val all = ArrayList<Row>()
+        db().rawQuery("SELECT * FROM fuel_records ORDER BY start_ms ASC, _id ASC", null).use {
+            while (it.moveToNext()) all.add(read(it))
+        }
+        val trips = runCatching { CarTripStore.load() }.getOrDefault(ArrayList())
+        val tank = runCatching { FuelEngine.tankLiters() }.getOrDefault(FuelEngine.DEFAULT_TANK_LITERS)
+        for (i in all.indices) {
+            val r = all[i]
+            if (r.usedSrc == "手动" && r.usedLiters != null) continue
+            val prev = if (i > 0) all[i - 1] else null
+            var used: Double? = null
+            var src = ""
+            if (prev != null) {
+                val between = trips.filter { t -> t.startMs >= prev.startMs && t.startMs <= r.startMs }
+                val hasFuel = between.any { !it.fuelL.isNaN() }
+                if (hasFuel) {
+                    val sum = between.fold(0.0) { acc, t ->
+                        acc + (if (t.fuelL.isNaN()) 0.0 else t.fuelL.coerceAtLeast(0.0))
+                    }
+                    used = r2(sum)
+                    src = "行程统计"
+                } else if (prev.endOilPct != null && r.startOilPct != null && prev.endOilPct > r.startOilPct) {
+                    used = r2((prev.endOilPct - r.startOilPct) / 100.0 * tank)
+                    src = "油表估算"
+                }
+            }
+            val v = ContentValues().apply {
+                putD(this, "used_liters", used)
+                put("used_src", src)
+            }
+            db().update("fuel_records", v, "_id=?", arrayOf(r.id.toString()))
+        }
     }
 
     private fun diff(cur: Double?, prev: Double?): Double? {
@@ -269,6 +319,8 @@ object FuelStore {
         putD(this, "run_total", r.runTotal)
         putD(this, "run_ev", r.runEv)
         putD(this, "run_hev", r.runHev)
+        putD(this, "used_liters", r.usedLiters)
+        put("used_src", r.usedSrc.trim())
         put("place", r.place.trim())
         put("grade", r.grade.trim())
         put("note", r.note.trim())
@@ -300,6 +352,8 @@ object FuelStore {
             runTotal = d("run_total"),
             runEv = d("run_ev"),
             runHev = d("run_hev"),
+            usedLiters = d("used_liters"),
+            usedSrc = s("used_src"),
             place = s("place"),
             grade = s("grade"),
             note = s("note"),
@@ -319,6 +373,7 @@ object FuelStore {
                 .append("  单价: ${r.priceValue() ?: "--"} 元/L\n")
             sb.append("   加油时里程: 总 ${r.startOdo ?: "--"} / EV ${r.startEvOdo ?: "--"} / HEV ${r.startHevOdo ?: "--"} km\n")
             sb.append("   距上次加油行驶: 总 +${r.runTotal ?: "--"} / EV +${r.runEv ?: "--"} / HEV +${r.runHev ?: "--"} km\n")
+            sb.append("   期间耗油: ${r.usedLiters?.let { "$it L" } ?: "--"}${r.usedSrc.takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: ""}\n")
             sb.append("   油站: ${r.place.ifEmpty { "--" }}  标号: ${r.grade.ifEmpty { "--" }}\n")
             if (r.note.isNotEmpty()) sb.append("   备注: ${r.note}\n")
         }
@@ -344,6 +399,8 @@ object FuelStore {
             p("run_total", r.runTotal)
             p("run_ev", r.runEv)
             p("run_hev", r.runHev)
+            p("used_liters", r.usedLiters)
+            p("used_src", r.usedSrc.ifEmpty { null })
             p("place", r.place.ifEmpty { null })
             p("grade", r.grade.ifEmpty { null })
             p("note", r.note.ifEmpty { null })
@@ -387,6 +444,8 @@ object FuelStore {
                 runTotal = dOf(o, "run_total"),
                 runEv = dOf(o, "run_ev"),
                 runHev = dOf(o, "run_hev"),
+                usedLiters = dOf(o, "used_liters"),
+                usedSrc = sOf(o, "used_src"),
                 place = sOf(o, "place"),
                 grade = sOf(o, "grade"),
                 note = sOf(o, "note"),

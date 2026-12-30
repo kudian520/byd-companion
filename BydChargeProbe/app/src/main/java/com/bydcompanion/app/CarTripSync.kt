@@ -24,6 +24,7 @@ object CarTripSync {
             return Outcome("云端暂无车机行程备份（$tripsPath），或本次下载失败", 0, false)
         }
         val n = CarTripStore.replace(cloudText)
+        if (n > 0) runCatching { FuelStore.recalcUsedLiters() }
         return Outcome("已从坚果云载入 $n 条车机行程", n, true)
     }
 
