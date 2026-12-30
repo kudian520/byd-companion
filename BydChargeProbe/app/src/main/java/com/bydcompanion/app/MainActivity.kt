@@ -247,12 +247,19 @@ class MainActivity : Activity() {
     private var diagText = ""
     private var lastRestoreAt = 0L
     private var capacityEdit: EditText? = null
+    private val expandedChargeIds = mutableSetOf<Long>()
     private var searchKey = ""
     private var tripRows: MutableList<CarTripStore.Trip> = ArrayList()
     private var tripMsg = ""
     private var tripFilter = 0 // 0 全部 / 1 0耗电0公里 / 2 有电耗 / 3 有里程
     private var tripLoading = false
     private var tripAutoTried = false
+    private val tripPageSize = 20
+    private var tripVisibleCount = 20
+    private var tripLoadingMore = false
+    private var tripListBox: LinearLayout? = null
+    private var tripMoreHint: TextView? = null
+    private var tripCountHint: TextView? = null
     private var recordsBox: LinearLayout? = null
     private var scrollView: PullRefreshScrollView? = null
     private var lastRenderedTab = -1
@@ -267,6 +274,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
         WatchCloud.attach(this)
         WatchControl.attach(this)
         CredentialManager.init(this)
@@ -306,6 +314,7 @@ class MainActivity : Activity() {
         val scroll = PullRefreshScrollView(this).apply {
             setContent(page)
             onPullRefresh = { onPullRefresh() }
+            onLoadMore = { onTripLoadMore() }
         }
         scrollView = scroll
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -320,6 +329,29 @@ class MainActivity : Activity() {
                 maybePromptPermissions()
                 maybePromptAuth()
                 syncOnForeground(force = true)
+            }
+        }
+    }
+
+    /** 未捕获异常落盘，下次启动回填到应用内日志，方便真机复现后复制诊断。 */
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                val sb = StringBuilder("[crash] ${e.javaClass.simpleName}: ${e.message} @ ${t.name}\n")
+                e.stackTrace?.take(12)?.forEach {
+                    sb.append("  at ${it.className}.${it.methodName}:${it.lineNumber}\n")
+                }
+                java.io.File(filesDir, "last_crash.txt").writeText(sb.toString())
+            }
+            previous?.uncaughtException(t, e)
+        }
+        runCatching {
+            val f = java.io.File(filesDir, "last_crash.txt")
+            if (f.exists()) {
+                val text = f.readText()
+                f.delete()
+                text.lineSequence().filter { it.isNotBlank() }.take(14).forEach { AppLog.add(it) }
             }
         }
     }
@@ -597,6 +629,11 @@ class MainActivity : Activity() {
 
     /** 网络任务结束后弹出应用内提示；手动操作必弹，后台自动任务仅失败时弹，避免开机连着刷屏。 */
     private fun netToast(title: String, body: String, ok: Boolean, always: Boolean = true) {
+        // 自动备份 / 云端对齐的回调在 IO 线程，Toast 必须在主线程，否则抛异常可导致进程退出
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { netToast(title, body, ok, always) }
+            return
+        }
         if (!always && ok) return
         val text = if (body.isBlank()) title else "$title：$body"
         val collected = synchronized(batchToasts) {
@@ -607,7 +644,7 @@ class MainActivity : Activity() {
             }
         }
         if (collected) return
-        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
     }
 
     private fun beginBatchToast(successBase: String) = synchronized(batchToasts) {
@@ -681,6 +718,7 @@ class MainActivity : Activity() {
             lastRenderedTab = tab
         }
         scrollView?.pullEnabled = (tab != TAB_SETTINGS)
+        scrollView?.loadMoreEnabled = (tab == TAB_TRIPS)
         page.removeAllViews()
         when (tab) {
             TAB_RECORDS -> renderRecords()
@@ -857,24 +895,24 @@ class MainActivity : Activity() {
         }
         rc.addView(tLine)
 
-        // 电量主视觉：起止 SOC / 增量 / 度数
-        val main = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
-        val socCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        socCol.addView(label(numTxt(r.startSoc, 0) + "% → " + numTxt(r.endSoc, 0) + "%", 26f, TEXT, bold = true))
-        r.socDelta?.let { d ->
-            if (d > 0) socCol.addView(label("+${String.format("%.0f", d)}%", 11.5f, GREEN, bold = true)
-                .apply { setPadding(0, 2.dp, 0, 0) })
-        }
+        // 费用主视觉：总费用突出显示，电费 / 服务费收在总费用下方，右侧为充电度数
+        val feeMain = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
+        val totalCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        totalCol.addView(label("充电总费用", 11f, SUB))
+        totalCol.addView(label(money(r.totalFee), 24f, ACCENT, bold = true)
+            .apply { setPadding(0, 2.dp, 0, 0) })
+        totalCol.addView(label("电费 ${money(r.energyFee)}  ·  服务费 ${money(r.serviceFee)}", 12f, SUB)
+            .apply { setPadding(0, 3.dp, 0, 0) })
         val kwh = r.kwhValue()
         val kwhCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
         kwhCol.addView(label("充电度数", 11f, SUB))
         kwhCol.addView(label(
             kwh?.let { (if (r.kwhEstimated) "约 " else "") + String.format("%.2f", it) + " 度" } ?: "—",
             16.5f, ACCENT, bold = true
-        ).apply { setPadding(0, 2.dp, 0, 0) })
-        main.addView(socCol, lpWeight(1f))
-        main.addView(kwhCol, lpWrap().apply { leftMargin = 8.dp })
-        rc.addView(main)
+        ).apply { setPadding(0, 3.dp, 0, 0) })
+        feeMain.addView(totalCol, lpWeight(1f))
+        feeMain.addView(kwhCol, lpWrap().apply { leftMargin = 8.dp })
+        rc.addView(feeMain)
 
         // 充电场所：独立整行，长地址自动换行，不与其他元素挤在一起
         val placeBox = LinearLayout(this).apply {
@@ -890,47 +928,65 @@ class MainActivity : Activity() {
             .apply { topMargin = 12.dp }
         rc.addView(placeBox)
 
-        rc.addView(divider().apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp)
-            .apply { topMargin = 12.dp; bottomMargin = 10.dp } })
+        // 详情区：默认收起，点击「展开详情」查看全部
+        val detailBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        detailBox.addView(divider().apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp)
+            .apply { topMargin = 4.dp; bottomMargin = 10.dp } })
 
         // 充电时里程
-        rc.addView(label("充电时里程（km）", 11.5f, SUB, bold = true))
+        detailBox.addView(label("充电时里程（km）", 11.5f, SUB, bold = true))
         val m = row().apply { setPadding(0, 6.dp, 0, 0) }
         m.addView(kvCol("总公里数", odoKm(r.startOdo), 13f), lpWeight(1f).apply { rightMargin = 8.dp })
         m.addView(kvCol("EV公里数", odoKm(r.startEvOdo), 13f), lpWeight(1f).apply { rightMargin = 8.dp })
         m.addView(kvCol("HEV公里数", odoKm(r.startHevOdo), 13f), lpWeight(1f))
-        rc.addView(m)
+        detailBox.addView(m)
 
         // 距上次充电期间行驶
-        rc.addView(label("距上次充电期间行驶（km）", 11.5f, ACCENT, bold = true)
+        detailBox.addView(label("距上次充电期间行驶（km）", 11.5f, ACCENT, bold = true)
             .apply { setPadding(0, 12.dp, 0, 2.dp) })
         val run = row()
         run.addView(kvCol("总行驶", runKm(r.runTotal), 13.5f, ACCENT), lpWeight(1f).apply { rightMargin = 8.dp })
         run.addView(kvCol("EV行驶", runKm(r.runEv), 13.5f, ACCENT), lpWeight(1f).apply { rightMargin = 8.dp })
         run.addView(kvCol("HEV行驶", runKm(r.runHev), 13.5f, ACCENT), lpWeight(1f))
-        rc.addView(run)
+        detailBox.addView(run)
 
-        rc.addView(divider().apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp)
+        detailBox.addView(divider().apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp)
             .apply { topMargin = 12.dp; bottomMargin = 10.dp } })
 
-        // 费用
-        val fee = row()
-        fee.addView(kvCol("充电总费用", money(r.totalFee), 14f), lpWeight(1f).apply { rightMargin = 8.dp })
-        fee.addView(kvCol("电费", money(r.energyFee), 14f), lpWeight(1f).apply { rightMargin = 8.dp })
-        fee.addView(kvCol("服务费", money(r.serviceFee), 14f), lpWeight(1f))
-        rc.addView(fee)
+        // 起止电量百分比：次要信息，置于列表下方
+        val socCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        socCol.addView(label("起止电量", 11f, SUB))
+        socCol.addView(label(numTxt(r.startSoc, 0) + "% → " + numTxt(r.endSoc, 0) + "%", 15f, SUB, bold = true))
+        r.socDelta?.let { d ->
+            if (d > 0) socCol.addView(label("+${String.format("%.0f", d)}%", 11f, GREEN, bold = true)
+                .apply { setPadding(0, 2.dp, 0, 0) })
+        }
+        detailBox.addView(socCol)
 
         if (r.note.isNotEmpty()) {
-            rc.addView(label("备注：${r.note}", 12f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
+            detailBox.addView(label("备注：${r.note}", 12f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
         }
         val empty = listOf(
             r.startSoc, r.endSoc, r.startOdo, r.startEvOdo, r.startHevOdo,
             r.totalFee, r.energyFee, r.serviceFee
         ).count { it == null } + if (r.place.isEmpty()) 1 else 0
         if (empty > 0) {
-            rc.addView(label("还有 $empty 项空缺 · 点「编辑」补充", 11f, SUB)
+            detailBox.addView(label("还有 $empty 项空缺 · 点「编辑」补充", 11f, SUB)
                 .apply { setPadding(0, 10.dp, 0, 0) })
         }
+        val expanded = expandedChargeIds.contains(r.id)
+        detailBox.visibility = if (expanded) View.VISIBLE else View.GONE
+
+        val expandLine = row().apply { gravity = Gravity.CENTER; setPadding(0, 6.dp, 0, 0) }
+        val expandBtn = ghost(if (expanded) "收起详情  ▴" else "展开详情  ▾") {
+            val open = detailBox.visibility != View.VISIBLE
+            detailBox.visibility = if (open) View.VISIBLE else View.GONE
+            if (open) expandedChargeIds.add(r.id) else expandedChargeIds.remove(r.id)
+            (it as TextView).text = if (open) "收起详情  ▴" else "展开详情  ▾"
+        }
+        expandLine.addView(expandBtn, lpWeight(1f))
+        rc.addView(expandLine)
+        rc.addView(detailBox)
         return rc
     }
 
@@ -1033,9 +1089,70 @@ class MainActivity : Activity() {
         form.addView(durRow)
 
         section("电量与充电度数")
+        form.addView(label(
+            "按电池容量 ${String.format("%.2f", ChargeStore.capacityKwh())} kWh、损耗补偿 " +
+                "${(ChargeStore.lossRate() * 100).toInt()}% 推算桩端度数（手填度数优先）：" +
+                "两百分比算度数；度数 + 一个百分比算另一个百分比；仅度数则默认充至 100%。",
+            11f, SUB
+        ).apply { setPadding(0, 2.dp, 0, 4.dp) })
         val etStartSoc = field(numTxt(r.startSoc, 0).takeIf { it != "—" }, "充电开始电量 (%)", true, presetKey = PresetManager.START_SOC)
         val etEndSoc = field(numTxt(r.endSoc, 0).takeIf { it != "—" }, "结束时电量 (%)", true, presetKey = PresetManager.END_SOC)
-        val etKwh = field(numTxt(r.kwh, 2).takeIf { it != "—" }, "充电度数 (kWh，留空按电量差估算)", true, presetKey = PresetManager.KWH)
+        val etKwh = field(numTxt(r.kwh, 2).takeIf { it != "—" }, "充电度数 (kWh，留空自动计算)", true, presetKey = PresetManager.KWH)
+
+        // 三项互相推算：手填优先，自动补齐的字段随输入源变化实时重算
+        var autoKwh = false
+        var autoStartSoc = false
+        var autoEndSoc = false
+        var syncingEnergy = false
+        fun syncEnergy(source: EditText, field: String) {
+            if (syncingEnergy) return
+            syncingEnergy = true
+            try {
+                var s = numOf(etStartSoc.text)
+                var e = numOf(etEndSoc.text)
+                var k = numOf(etKwh.text)
+                if (field == "kwh") {
+                    if (autoStartSoc) s = null
+                    if (autoEndSoc) e = null
+                } else {
+                    if (autoKwh) k = null
+                    if (field == "start" && autoEndSoc) e = null
+                    if (field == "end" && autoStartSoc) s = null
+                }
+                val res = ChargeStore.inferEnergy(s, e, k, autoKwh, autoStartSoc, autoEndSoc)
+                fun setIfDiff(et: EditText, v: Double?, digits: Int) {
+                    if (et === source) return // 不回写正在输入的字段，避免打断连续输入
+                    val txt = v?.let { numTxt(it, digits) } ?: ""
+                    if (et.text.toString() != txt) et.setText(txt)
+                }
+                setIfDiff(etStartSoc, res.startSoc, 0)
+                setIfDiff(etEndSoc, res.endSoc, 0)
+                setIfDiff(etKwh, res.kwh, 2)
+                autoKwh = res.autoKwh
+                autoStartSoc = res.autoStartSoc
+                autoEndSoc = res.autoEndSoc
+            } finally {
+                syncingEnergy = false
+            }
+        }
+        fun watchEnergy(et: EditText, field: String) {
+            et.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (syncingEnergy) return
+                    when (field) {
+                        "start" -> autoStartSoc = false
+                        "end" -> autoEndSoc = false
+                        "kwh" -> autoKwh = false
+                    }
+                    syncEnergy(et, field)
+                }
+            })
+        }
+        watchEnergy(etStartSoc, "start")
+        watchEnergy(etEndSoc, "end")
+        watchEnergy(etKwh, "kwh")
 
         section("本次充电时里程（km）")
         form.addView(label("填本次充电开始时的表显读数；与上一次充电相比的行驶里程自动算出。",
@@ -1104,12 +1221,15 @@ class MainActivity : Activity() {
             if (totalFee == null && (energyFee != null || serviceFee != null)) {
                 totalFee = (energyFee ?: 0.0) + (serviceFee ?: 0.0)
             }
+            val energy = ChargeStore.inferEnergy(
+                numOf(etStartSoc.text), numOf(etEndSoc.text), numOf(etKwh.text)
+            )
             val out = r.copy(
                 startMs = startMs,
                 endMs = endMs,
-                startSoc = numOf(etStartSoc.text),
-                endSoc = numOf(etEndSoc.text),
-                kwh = numOf(etKwh.text),
+                startSoc = energy.startSoc,
+                endSoc = energy.endSoc,
+                kwh = energy.kwh,
                 startOdo = numOf(etOdo.text),
                 startEvOdo = numOf(etEv.text),
                 startHevOdo = numOf(etHev.text),
@@ -1374,22 +1494,18 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(10.dp, 7.dp, 10.dp, 7.dp)
                 background = round(if (selected) ACCENT else TINT, 9f)
-                setOnClickListener { tripFilter = id; render() }
+                setOnClickListener { tripFilter = id; tripVisibleCount = tripPageSize; render() }
             }, lpWrap().apply { rightMargin = 6.dp })
         }
         wrap.addView(fr)
         page.addView(wrap)
 
-        val shown = tripRows.filter { t ->
-            when (tripFilter) {
-                1 -> (t.energyKwh.isNaN() || t.energyKwh <= 0.01) &&
-                        (t.distanceKm.isNaN() || t.distanceKm <= 0.01)
-                2 -> !t.energyKwh.isNaN() && t.energyKwh > 0.01
-                3 -> !t.distanceKm.isNaN() && t.distanceKm > 0.01
-                else -> true
-            }
-        }.sortedByDescending { it.startMs }
+        val shown = filteredTrips()
+        tripListBox = null
+        tripMoreHint = null
+        tripCountHint = null
         if (shown.isEmpty()) {
+            scrollView?.loadMoreEnabled = false
             page.addView(card().apply {
                 addView(label(if (tripRows.isEmpty()) "暂无历史行程" else "没有符合筛选条件的行程",
                     15f, TEXT, bold = true))
@@ -1402,10 +1518,84 @@ class MainActivity : Activity() {
             })
             return
         }
-        page.addView(label("显示最近 ${minOf(shown.size, 80)} 条（共 ${shown.size} 条）· 点条目看详情",
-            11.5f, SUB).apply { setPadding(2.dp, 0, 2.dp, 8.dp) })
         val total = shown.size
-        for ((i, t) in shown.take(80).withIndex()) page.addView(buildTripCard(t, total - i))
+        val count = minOf(tripVisibleCount.coerceAtLeast(tripPageSize), total)
+        tripVisibleCount = count
+        tripCountHint = label("显示最近 $count 条（共 $total 条）· 点条目看详情",
+            11.5f, SUB).apply { setPadding(2.dp, 0, 2.dp, 8.dp) }
+        page.addView(tripCountHint)
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tripListBox = box
+        for (i in 0 until count) box.addView(buildTripCard(shown[i], total - i))
+        tripMoreHint = label("", 12f, if (count < total) ACCENT else SUB, bold = count < total).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 12.dp, 0, 8.dp)
+        }
+        box.addView(tripMoreHint)
+        page.addView(box)
+        updateTripMoreHint(total, count)
+        scrollView?.notifyLoadMoreReady()
+    }
+
+    private fun filteredTrips(): List<CarTripStore.Trip> = tripRows.filter { t ->
+        when (tripFilter) {
+            1 -> (t.energyKwh.isNaN() || t.energyKwh <= 0.01) &&
+                    (t.distanceKm.isNaN() || t.distanceKm <= 0.01)
+            2 -> !t.energyKwh.isNaN() && t.energyKwh > 0.01
+            3 -> !t.distanceKm.isNaN() && t.distanceKm > 0.01
+            else -> true
+        }
+    }.sortedByDescending { it.startMs }
+
+    private fun updateTripMoreHint(total: Int, count: Int) {
+        tripMoreHint?.apply {
+            text = if (count < total) "上拉加载更多（还有 ${total - count} 条）" else "已显示全部 $total 条行程"
+            setTextColor(if (count < total) ACCENT else SUB)
+            setOnClickListener { onTripLoadMore() }
+        }
+        scrollView?.loadMoreEnabled = (count < total)
+    }
+
+    /** 触底后增量追加下一批 20 条，不重建整页，避免滚动位置跳动。 */
+    private fun onTripLoadMore() {
+        if (tab != TAB_TRIPS || tripLoadingMore) return
+        val shown = filteredTrips()
+        val total = shown.size
+        if (tripVisibleCount >= total) {
+            scrollView?.notifyLoadMoreReady()
+            return
+        }
+        val from = minOf(tripVisibleCount, total)
+        val to = minOf(from + tripPageSize, total)
+        tripLoadingMore = true
+        tripMoreHint?.text = "正在加载更多…"
+        val box = tripListBox
+        val hint = tripMoreHint
+        if (box != null) {
+            var insertAt = hint?.let { box.indexOfChild(it) } ?: -1
+            for (i in from until to) {
+                val v = buildTripCard(shown[i], total - i)
+                if (insertAt >= 0) {
+                    box.addView(v, insertAt)
+                    insertAt++
+                } else box.addView(v)
+            }
+        }
+        tripVisibleCount = to
+        tripLoadingMore = false
+        tripCountHint?.text = "显示最近 $to 条（共 $total 条）· 点条目看详情"
+        updateTripMoreHint(total, to)
+        scrollView?.notifyLoadMoreReady()
+    }
+
+    /** 缓存刷新时仅当行程数据实际变化才回到第一页，避免打断正在浏览的分页。 */
+    private fun reloadTripRows() {
+        val rows = CarTripStore.load()
+        if (rows.size != tripRows.size || rows.firstOrNull()?.startMs != tripRows.firstOrNull()?.startMs) {
+            tripRows = rows
+            tripVisibleCount = tripPageSize
+        }
     }
 
     private fun buildTripCard(t: CarTripStore.Trip, idx: Int): View = card().apply {
@@ -1569,7 +1759,8 @@ class MainActivity : Activity() {
             val out = CarTripSync.run(this@MainActivity)
             runOnUiThread {
                 tripLoading = false
-                tripRows = CarTripStore.load()
+                reloadTripRows()
+                if (manual) tripVisibleCount = tripPageSize
                 tripMsg = out.message
                 netToast(if (out.ok) "历史行程同步完成" else "历史行程同步失败",
                     out.message, out.ok, manual)
@@ -2344,7 +2535,7 @@ class MainActivity : Activity() {
 
         val c2 = card()
         c2.addView(label("车辆参数", 15f, TEXT, bold = true))
-        c2.addView(label("电池容量用于按充电前后电量差估算充电度数（2026款海狮05 DM-i 领航版为 26.628 kWh）",
+        c2.addView(label("电池容量用于按充电前后电量差估算桩端度数；损耗补偿折算充电桩/电表与进电池净电量的差（默认 8%，可调 0~30%，不影响手填度数）。",
             12f, SUB).apply { setPadding(0, 6.dp, 0, 10.dp) })
         val cap = row().apply { gravity = Gravity.CENTER_VERTICAL }
         cap.addView(label("容量 (kWh)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
@@ -2369,6 +2560,29 @@ class MainActivity : Activity() {
             }
         }, lpWrap().apply { leftMargin = 8.dp })
         c2.addView(cap)
+
+        val loss = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 10.dp, 0, 0) }
+        loss.addView(label("损耗补偿 (%)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
+        val lossEdit = EditText(this).apply {
+            setText(String.format("%.0f", ChargeStore.lossRate() * 100.0))
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 14f
+            setTextColor(TEXT)
+            setPadding(10.dp, 6.dp, 10.dp, 6.dp)
+            background = round(SOFT, 10f)
+        }
+        loss.addView(lossEdit, LinearLayout.LayoutParams(120.dp, ViewGroup.LayoutParams.WRAP_CONTENT))
+        loss.addView(action("保存", true) {
+            val pct = lossEdit.text?.toString()?.toDoubleOrNull()
+            if (pct != null && pct in 0.0..30.0) {
+                ChargeStore.setLossRate(pct / 100.0)
+                Toast.makeText(this, "已保存损耗补偿：$pct%", Toast.LENGTH_SHORT).show()
+                render()
+            } else {
+                Toast.makeText(this, "请输入 0 ~ 30 之间的百分比", Toast.LENGTH_SHORT).show()
+            }
+        }, lpWrap().apply { leftMargin = 8.dp })
+        c2.addView(loss)
         page.addView(c2)
 
         val cp = card()
@@ -2904,7 +3118,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 endNet(netId)
-                tripRows = CarTripStore.load()
+                reloadTripRows()
                 val ok = !msg.contains("失败") && !msg.contains("异常")
                 netToast(if (ok) "$label 完成" else "$label 失败", msg, ok)
                 render()
@@ -2993,7 +3207,7 @@ class MainActivity : Activity() {
         readBrief(silent = true)
         ChargeAutoSync.syncOnLaunch()
         syncCarTrips(false)
-        runCatching { tripRows = CarTripStore.load() }
+        runCatching { reloadTripRows() }
         render()
     }
 

@@ -81,8 +81,8 @@ object ChargeAutoSync {
                 ChargeStore.addEvent("backup", msg)
                 AppLog.add("[坚果云] $msg")
             } finally {
-                listener?.result(if (ok) "云端对齐完成" else "云端对齐失败", msg, ok, false)
-                listener?.end(netId)
+                runCatching { listener?.result(if (ok) "云端对齐完成" else "云端对齐失败", msg, ok, false) }
+                runCatching { listener?.end(netId) }
             }
         }
     }
@@ -147,7 +147,7 @@ object ChargeAutoSync {
             } ?: return
             ChargeStore.addEvent("backup", "自动上传备份成功（记录有改动）")
             AppLog.add("[坚果云] $msg")
-            if (showToast) listener?.result("充电记录备份成功", msg, true, true)
+            if (showToast) listener?.result("上传成功", "", true, true)
         } catch (t: Throwable) {
             if (netId != 0) listener?.end(netId)
             val err = "${t.message ?: t.javaClass.simpleName}"
