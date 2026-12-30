@@ -121,7 +121,6 @@ public class MainActivity extends Activity {
                 }
                 updateState = "downloaded";
                 renderUpdate();
-                Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
             }
         }
         refreshStatus();
@@ -525,17 +524,12 @@ public class MainActivity extends Activity {
                 if (launched) {
                     if (AppUpdater.needsInstallPermission(this)) {
                         pendingInstallAfterGrant = true;
-                        renderUpdate();
-                        Toast.makeText(this, "已拉起系统安装，若提示需授权，开启后会自动继续安装", Toast.LENGTH_LONG).show();
-                    } else {
-                        renderUpdate();
-                        Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
                     }
+                    renderUpdate();
                 } else {
                     pendingInstallAfterGrant = true;
                     AppUpdater.openInstallPermissionSettings(this);
                     renderUpdate();
-                    Toast.makeText(this, "已打开安装权限设置，开启允许安装后会自动继续安装", Toast.LENGTH_LONG).show();
                 }
             });
         }, "car-update-download").start();
@@ -554,12 +548,10 @@ public class MainActivity extends Activity {
             updateState = "downloaded";
             if (AppUpdater.needsInstallPermission(this)) pendingInstallAfterGrant = true;
             renderUpdate();
-            Toast.makeText(this, "已拉起安装，请确认完成更新", Toast.LENGTH_LONG).show();
         } else {
             pendingInstallAfterGrant = true;
             AppUpdater.openInstallPermissionSettings(this);
             renderUpdate();
-            Toast.makeText(this, "已打开安装权限设置，开启允许安装后会自动继续安装", Toast.LENGTH_LONG).show();
         }
     }
 

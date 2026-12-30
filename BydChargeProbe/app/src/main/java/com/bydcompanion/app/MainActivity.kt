@@ -570,7 +570,6 @@ class MainActivity : Activity() {
             if (apk.isFile && AppUpdater.install(this, apk)) {
                 updateRelease?.tag?.takeIf { it.isNotEmpty() }?.let { AppUpdater.markIgnored(this, it) }
                 updateState = "downloaded"
-                netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
             }
         }
         render()
@@ -1265,15 +1264,12 @@ class MainActivity : Activity() {
         ), lpWeight(1f))
         rc.addView(tLine)
 
-        // 费用主视觉：总金额突出，下方单价，右侧加油量
+        // 费用主视觉：总金额突出，右侧加油量
         val feeMain = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
         val feeCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         feeCol.addView(label("加油总费用", 11f, SUB))
         feeCol.addView(label(money(r.totalFeeValue()), 24f, ACCENT, bold = true)
             .apply { setPadding(0, 2.dp, 0, 0) })
-        val avg = r.priceValue()
-        feeCol.addView(label(if (avg == null) "单价 —" else "单价 ${String.format("%.2f", avg)} 元/L", 12f, SUB)
-            .apply { setPadding(0, 3.dp, 0, 0) })
         val literCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
         literCol.addView(label("加油量", 11f, SUB))
         literCol.addView(label(
@@ -1283,6 +1279,19 @@ class MainActivity : Activity() {
         feeMain.addView(feeCol, lpWeight(1f))
         feeMain.addView(literCol, lpWrap().apply { leftMargin = 8.dp })
         rc.addView(feeMain)
+
+        // 单价与距上次加油期间耗油：同一行并排展示
+        val avg = r.priceValue()
+        val priceUseLine = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 7.dp, 0, 0) }
+        priceUseLine.addView(label(
+            if (avg == null) "单价 —" else "单价 ${String.format("%.2f", avg)} 元/L",
+            11f, SUB
+        ), lpWrap().apply { rightMargin = 8.dp })
+        priceUseLine.addView(label(
+            "距上次加油期间耗油 " + (r.usedLiters?.let { String.format("%.2f", it) + " L" } ?: "—"),
+            11f, ACCENT
+        ), lpWeight(1f).apply { gravity = Gravity.END })
+        rc.addView(priceUseLine)
 
         val placeBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1323,15 +1332,6 @@ class MainActivity : Activity() {
         run.addView(kvCol("EV行驶", runKm(r.runEv), 13.5f, ACCENT), lpWeight(1f).apply { rightMargin = 8.dp })
         run.addView(kvCol("HEV行驶", runKm(r.runHev), 13.5f, ACCENT), lpWeight(1f))
         detailBox.addView(run)
-
-        detailBox.addView(label("距上次加油期间耗油（L）", 11.5f, ACCENT, bold = true)
-            .apply { setPadding(0, 12.dp, 0, 2.dp) })
-        detailBox.addView(label(
-            if (r.usedLiters == null) "—"
-            else String.format("%.2f L", r.usedLiters) +
-                r.usedSrc.takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty(),
-            15f, ACCENT, bold = true
-        ).apply { setPadding(0, 4.dp, 0, 0) })
 
         if (r.note.isNotEmpty()) {
             detailBox.addView(label("备注：${r.note}", 12f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
@@ -3539,16 +3539,10 @@ class MainActivity : Activity() {
                 AppUpdater.markIgnored(this@MainActivity, rel.tag)
                 updateState = "downloaded"
                 if (ok) {
-                    if (AppUpdater.needsInstallPermission(this@MainActivity)) {
-                        pendingInstallAfterGrant = true
-                        netToast("已拉起系统安装", "若系统提示需授权，开启后会自动继续安装", true)
-                    } else {
-                        netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
-                    }
+                    pendingInstallAfterGrant = AppUpdater.needsInstallPermission(this@MainActivity)
                 } else {
                     pendingInstallAfterGrant = true
                     AppUpdater.openInstallPermissionSettings(this@MainActivity)
-                    netToast("已打开安装权限设置", "开启允许安装后会自动继续安装", true)
                 }
             } catch (t: Throwable) {
                 if (updateCanceled.get()) {
@@ -3576,11 +3570,9 @@ class MainActivity : Activity() {
             updateRelease?.tag?.takeIf { it.isNotEmpty() }?.let { AppUpdater.markIgnored(this, it) }
             updateState = "downloaded"
             if (AppUpdater.needsInstallPermission(this)) pendingInstallAfterGrant = true
-            netToast("已拉起安装", "请在系统安装界面确认完成更新", true)
         } else {
             pendingInstallAfterGrant = true
             AppUpdater.openInstallPermissionSettings(this)
-            netToast("已打开安装权限设置", "开启允许安装后会自动继续安装", true)
         }
         render()
     }
