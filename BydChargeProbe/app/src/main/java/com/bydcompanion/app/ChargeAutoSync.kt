@@ -32,8 +32,11 @@ object ChargeAutoSync {
     private const val KEY_LAST_AT = "charge_backup_at"
     private const val KEY_FUEL_HASH = "fuel_backup_hash"
     private const val KEY_FUEL_LAST_AT = "fuel_backup_at"
-    const val FUEL_REMOTE_PATH = "BydCompanion/fuel_records.json"
+    const val FUEL_REMOTE_PATH = JianguoyunConfig.DEFAULT_FUEL_PATH
     private const val DEBOUNCE_MS = 900L
+
+    private fun fuelPathOf(cfg: JianguoyunConfig.Config): String =
+        cfg.fuelPath.trim().ifEmpty { FUEL_REMOTE_PATH }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** 串行化「启动下载合并」「自动上传」「手动覆盖上传」，避免并发互相覆盖。 */
@@ -72,7 +75,7 @@ object ChargeAutoSync {
                         parts.add("充电云端暂无备份或暂不可达")
                         ChargeStore.addEvent("backup", "启动对齐：充电云端暂无备份或暂不可达，保持本地记录")
                     }
-                    val fuelText = runCatching { JianguoyunSync.download(cfg, FUEL_REMOTE_PATH) }.getOrNull()
+                    val fuelText = runCatching { JianguoyunSync.download(cfg, fuelPathOf(cfg)) }.getOrNull()
                     if (fuelText != null) {
                         val (add, skip) = runCatching {
                             FuelStore.mergeFromJson(JSONObject(fuelText))
@@ -106,7 +109,7 @@ object ChargeAutoSync {
         val fuelJson = FuelStore.exportJson().toString()
         val cRet = JianguoyunSync.upload(cfg, chargeJson)
         markUploaded(chargeJson)
-        val fRet = JianguoyunSync.upload(cfg, fuelJson, FUEL_REMOTE_PATH)
+        val fRet = JianguoyunSync.upload(cfg, fuelJson, fuelPathOf(cfg))
         markFuelUploaded(fuelJson)
         "充电 ${ChargeStore.list(10000).size} 条 + 加油 ${FuelStore.list().size} 条已覆盖云端 · $cRet · $fRet"
     }
@@ -119,7 +122,7 @@ object ChargeAutoSync {
             val (add, skip) = runCatching { ChargeStore.mergeFromJson(JSONObject(cText)) }.getOrDefault(0 to 0)
             sb.append("充电新增 $add 条，跳过重复 $skip 条")
         } else sb.append("充电云端暂无备份")
-        val fText = runCatching { JianguoyunSync.download(cfg, FUEL_REMOTE_PATH) }.getOrNull()
+        val fText = runCatching { JianguoyunSync.download(cfg, fuelPathOf(cfg)) }.getOrNull()
         if (fText != null) {
             val (add, skip) = runCatching { FuelStore.mergeFromJson(JSONObject(fText)) }.getOrDefault(0 to 0)
             sb.append("；加油新增 $add 条，跳过重复 $skip 条")
@@ -156,7 +159,7 @@ object ChargeAutoSync {
     /** 加油记录独立指纹与独立备份文件，不影响 charges.json。 */
     fun uploadFuelIfChanged(force: Boolean = false, showToast: Boolean = true) {
         uploadChanged(
-            remotePath = FUEL_REMOTE_PATH,
+            remotePath = fuelPathOf(JianguoyunConfig.get()),
             json = FuelStore.exportJson().toString(),
             hashKey = KEY_FUEL_HASH, atKey = KEY_FUEL_LAST_AT,
             label = "自动备份加油记录", step = "上传加油记录备份",
