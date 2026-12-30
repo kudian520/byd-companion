@@ -16,6 +16,7 @@
 | 充电记录 | 加油记录 | 设置 |
 |:---:|:---:|:---:|
 | ![充电记录](screenshots/phone-charges.png) | ![加油记录](screenshots/phone-fuel.png) | ![设置](screenshots/phone-settings.png) |
+| ![车辆](screenshots/phone-vehicle.png) | ![历史行程](screenshots/phone-trips.png) |  |
 
 ### 车机端（横屏 1920×1080）
 
