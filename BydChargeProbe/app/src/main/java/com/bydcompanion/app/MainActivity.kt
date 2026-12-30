@@ -249,6 +249,10 @@ class MainActivity : Activity() {
     private var capacityEdit: EditText? = null
     private val expandedChargeIds = mutableSetOf<Long>()
     private var searchKey = ""
+    private val chargePageSize = 20
+    private var chargeVisibleCount = 20
+    private var chargeLoadingMore = false
+    private var chargeMoreHint: TextView? = null
     private var tripRows: MutableList<CarTripStore.Trip> = ArrayList()
     private var tripMsg = ""
     private var tripFilter = 0 // 0 全部 / 1 0耗电0公里 / 2 有电耗 / 3 有里程
@@ -314,7 +318,7 @@ class MainActivity : Activity() {
         val scroll = PullRefreshScrollView(this).apply {
             setContent(page)
             onPullRefresh = { onPullRefresh() }
-            onLoadMore = { onTripLoadMore() }
+            onLoadMore = { onListLoadMore() }
         }
         scrollView = scroll
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -718,7 +722,7 @@ class MainActivity : Activity() {
             lastRenderedTab = tab
         }
         scrollView?.pullEnabled = (tab != TAB_SETTINGS)
-        scrollView?.loadMoreEnabled = (tab == TAB_TRIPS)
+        scrollView?.loadMoreEnabled = (tab == TAB_TRIPS || tab == TAB_RECORDS)
         page.removeAllViews()
         when (tab) {
             TAB_RECORDS -> renderRecords()
@@ -835,6 +839,7 @@ class MainActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     searchKey = s?.toString().orEmpty()
+                    chargeVisibleCount = chargePageSize
                     renderRecordList()
                 }
             })
@@ -850,11 +855,19 @@ class MainActivity : Activity() {
         renderRecordList()
     }
 
+    /** 触底分发：历史行程页与充电记录页共用同一套 20 条分页机制。 */
+    private fun onListLoadMore() {
+        if (tab == TAB_TRIPS) onTripLoadMore()
+        else if (tab == TAB_RECORDS) onChargeLoadMore()
+    }
+
     private fun renderRecordList() {
         val box = recordsBox ?: return
         box.removeAllViews()
-        val rows = runCatching { ChargeStore.list(keyword = searchKey) }.getOrDefault(emptyList())
+        chargeMoreHint = null
+        val rows = runCatching { ChargeStore.list(limit = 10000, keyword = searchKey) }.getOrDefault(emptyList())
         if (rows.isEmpty()) {
+            scrollView?.loadMoreEnabled = false
             box.addView(card().apply {
                 addView(label(if (searchKey.isEmpty()) "暂无充电记录" else "没有匹配的记录", 15f, TEXT, bold = true))
                 addView(label(
@@ -866,7 +879,57 @@ class MainActivity : Activity() {
             })
             return
         }
-        for (r in rows) box.addView(buildRecordCard(r))
+        val total = rows.size
+        val count = minOf(chargeVisibleCount.coerceAtLeast(chargePageSize), total)
+        chargeVisibleCount = count
+        for (i in 0 until count) box.addView(buildRecordCard(rows[i]))
+        chargeMoreHint = label("", 12f, if (count < total) ACCENT else SUB, bold = count < total).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 12.dp, 0, 8.dp)
+        }
+        box.addView(chargeMoreHint)
+        updateChargeMoreHint(total, count)
+        scrollView?.notifyLoadMoreReady()
+    }
+
+    private fun updateChargeMoreHint(total: Int, count: Int) {
+        chargeMoreHint?.apply {
+            text = if (count < total) "上拉加载更多（还有 ${total - count} 条）" else "已显示全部 $total 条充电记录"
+            setTextColor(if (count < total) ACCENT else SUB)
+            setOnClickListener { onChargeLoadMore() }
+        }
+        scrollView?.loadMoreEnabled = (count < total)
+    }
+
+    /** 触底后增量追加下一批 20 条充电记录，不重建整页，避免滚动位置跳动。 */
+    private fun onChargeLoadMore() {
+        if (tab != TAB_RECORDS || chargeLoadingMore) return
+        val rows = runCatching { ChargeStore.list(limit = 10000, keyword = searchKey) }.getOrDefault(emptyList())
+        val total = rows.size
+        if (chargeVisibleCount >= total) {
+            scrollView?.notifyLoadMoreReady()
+            return
+        }
+        val from = minOf(chargeVisibleCount, total)
+        val to = minOf(from + chargePageSize, total)
+        chargeLoadingMore = true
+        chargeMoreHint?.text = "正在加载更多…"
+        val box = recordsBox
+        val hint = chargeMoreHint
+        if (box != null) {
+            var insertAt = hint?.let { box.indexOfChild(it) } ?: -1
+            for (i in from until to) {
+                val v = buildRecordCard(rows[i])
+                if (insertAt >= 0) {
+                    box.addView(v, insertAt)
+                    insertAt++
+                } else box.addView(v)
+            }
+        }
+        chargeVisibleCount = to
+        chargeLoadingMore = false
+        updateChargeMoreHint(total, to)
+        scrollView?.notifyLoadMoreReady()
     }
 
     private fun buildRecordCard(r: ChargeStore.Row): View {
@@ -3173,6 +3236,7 @@ class MainActivity : Activity() {
         beginBatchToast(successBase)
         when (tab) {
             TAB_RECORDS -> {
+                chargeVisibleCount = chargePageSize
                 readBrief(silent = false)
                 ChargeAutoSync.syncOnLaunch()
             }
