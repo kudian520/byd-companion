@@ -3358,12 +3358,14 @@ class MainActivity : Activity() {
 
         if (updateState == "available") {
             val body = updateRelease?.body?.trim().orEmpty()
-            val scroll = ScrollView(this).apply {
+            val scroll = BoundedScrollView(this, (300f * resources.displayMetrics.density).toInt()).apply {
                 background = round(SOFT, 10f)
-                addView(label(body.ifEmpty { "（无更新说明）" }, 11.5f, SUB)
-                    .apply { setPadding(10.dp, 8.dp, 10.dp, 8.dp) })
+                isVerticalScrollBarEnabled = true
+                addView(label(body.ifEmpty { "（无更新说明）" }, 12f, TEXT)
+                    .apply { setPadding(12.dp, 10.dp, 12.dp, 10.dp) })
             }
-            c.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 120.dp).apply { topMargin = 8.dp })
+            c.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 8.dp })
         }
         if (updateState == "downloading") {
             c.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -3573,10 +3575,12 @@ class MainActivity : Activity() {
             isSingleLine = true
         })
         val body = rel.body.trim().ifEmpty { "（无更新说明）" }
-        box.addView(ScrollView(this).apply {
+        box.addView(BoundedScrollView(this, (300f * resources.displayMetrics.density).toInt()).apply {
             background = round(SOFT, 10f)
+            isVerticalScrollBarEnabled = true
             addView(label(body, 12.5f, TEXT).apply { setPadding(12.dp, 10.dp, 12.dp, 10.dp) })
-        }, LinearLayout.LayoutParams(MATCH_PARENT, 170.dp).apply { topMargin = 12.dp })
+        }, LinearLayout.LayoutParams(MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 12.dp })
 
         val dlg = AlertDialog.Builder(this).setView(box).setCancelable(true).create()
         box.addView(action("下载并安装", true, false, {
@@ -3605,10 +3609,37 @@ class MainActivity : Activity() {
         render()
     }
 
-    /** 限制内容最大高度的 ScrollView，避免长表单把弹窗底部按钮顶出屏幕。 */
+    /**
+     * 限制内容最大高度的 ScrollView，避免长表单把弹窗底部按钮顶出屏幕；
+     * 嵌套在页面滚动容器里时，先自己消费滚动，到顶 / 到底再把事件交还外层。
+     */
     private class BoundedScrollView(ctx: Context, private val maxPx: Int) : ScrollView(ctx) {
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
             super.onMeasure(widthSpec, android.view.View.MeasureSpec.makeMeasureSpec(maxPx, android.view.View.MeasureSpec.AT_MOST))
+        }
+
+        private var startY = 0f
+        private var handedToParent = false
+
+        override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    startY = ev.y
+                    handedToParent = false
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dy = ev.y - startY
+                    val range = computeVerticalScrollRange() - height
+                    val atEdge = range <= 0 || (scrollY <= 0 && dy > 0) ||
+                        (scrollY >= range - 2 && dy < 0)
+                    if (atEdge != handedToParent) {
+                        handedToParent = atEdge
+                        parent?.requestDisallowInterceptTouchEvent(!atEdge)
+                    }
+                }
+            }
+            return super.dispatchTouchEvent(ev)
         }
     }
 
