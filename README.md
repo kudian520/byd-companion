@@ -7,6 +7,22 @@
 | `BydChargeProbe/` | `com.bydcompanion.app` | 手机端：充电记账、云备份、车况与远程控制 |
 | `BydCarTripSync/` | `com.bydcompanion.car` | 车机端：只读能耗库、生成并上传行程 JSON |
 
+## 界面预览
+
+> 均为雷电模拟器演示截图，使用模拟数据，非真实车辆记录。
+
+### 手机端（竖屏 1080×1920）
+
+| 充电记录 | 加油记录 | 设置 |
+|:---:|:---:|:---:|
+| ![充电记录](screenshots/phone-charges.png) | ![加油记录](screenshots/phone-fuel.png) | ![设置](screenshots/phone-settings.png) |
+
+### 车机端（横屏 1920×1080）
+
+| 历史行程 | 设置 |
+|:---:|:---:|
+| ![历史行程](screenshots/car-trips.png) | ![设置](screenshots/car-settings.png) |
+
 ## 功能概览
 
 ### 手机端
