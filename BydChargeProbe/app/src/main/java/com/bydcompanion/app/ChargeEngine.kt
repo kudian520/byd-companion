@@ -188,7 +188,9 @@ object ChargeEngine {
                 val aSoc = active.startSoc
                 val bSoc = s.soc
                 val delta = if (aSoc != null && bSoc != null && bSoc >= aSoc) bSoc - aSoc else null
-                val kwh = delta?.let { String.format("%.2f", it / 100.0 * ChargeStore.capacityKwh()) } ?: "--"
+                val kwh = delta?.let {
+                    String.format("%.2f", it / 100.0 * ChargeStore.capacityKwh() / (1.0 - ChargeStore.lossRate()))
+                } ?: "--"
                 ChargeStore.addEvent(
                     "end",
                     "充电结束 #${active.id}，${aSoc?.toInt() ?: "--"}% → ${bSoc?.toInt() ?: "--"}%，约 $kwh 度"

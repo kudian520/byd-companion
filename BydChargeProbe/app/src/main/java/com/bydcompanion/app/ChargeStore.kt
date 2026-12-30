@@ -15,8 +15,8 @@ import java.util.TimeZone
 /**
  * 充电记录本地库（v4）。
  * 自动项：起始/结束 SOC、充电时总/EV/HEV 里程、起止时间、充电时长、
- *         与上一次充电相比期间行驶的总/EV/HEV 公里数、按电量差估算的充电度数。
- * 手填项：实际充电度数（留空则用估算）、充电总费用、电费、服务费、充电场所、备注。
+ *         与上一次充电相比期间行驶的总/EV/HEV 公里数、SOC 与度数互相推算补齐的电量信息。
+ * 手填项：充电总费用、电费、服务费、充电场所、备注（充电度数手填优先，留空自动推算）。
  * 所有时间统一按北京时间（Asia/Shanghai）展示。
  */
 object ChargeStore {
@@ -27,6 +27,8 @@ object ChargeStore {
     private const val KEY_CTRL_OVERRIDE = "ctrl_override"
     private const val CTRL_OVERRIDE_TTL_MS = 2 * 60 * 60 * 1000L
     const val DEFAULT_CAPACITY_KWH = 26.628
+    /** 默认充电损耗补偿 8%：桩端度数 → 进电池净电量按 ×(1-8%) 折算。 */
+    const val DEFAULT_LOSS_RATE = 0.08
 
     /** 从云端快照解析出的记账字段；读不到的一律为 null（空着，不臆造）。 */
     data class Snap(
@@ -75,9 +77,9 @@ object ChargeStore {
         val socDelta: Double?
             get() = if (startSoc != null && endSoc != null && endSoc!! >= startSoc!!)
                 endSoc!! - startSoc!! else null
-        /** 实际度数：手动填写优先，否则按 SOC 差 × 电池容量估算。 */
-        fun kwhValue(capacity: Double = capacityKwh()): Double? =
-            kwh ?: socDelta?.let { it / 100.0 * capacity }
+        /** 桩端度数：手动填写优先，否则按 SOC 差 × 电池容量 ÷ 充电效率估算。 */
+        fun kwhValue(capacity: Double = capacityKwh(), lossRate: Double = lossRate()): Double? =
+            kwh ?: socDelta?.let { it / 100.0 * capacity / (1.0 - lossRate.coerceIn(0.0, 0.49)) }
         val kwhEstimated: Boolean get() = kwh == null
         fun odoDelta(a: Double?, b: Double?): Double? =
             if (a != null && b != null && b >= a) b - a else null
@@ -159,6 +161,61 @@ object ChargeStore {
 
     fun setCapacityKwh(v: Double) {
         if (v > 0.1 && v < 200.0) CredentialManager.put("capacity_kwh", v.toString())
+    }
+
+    /** 充电损耗补偿比例（0 ~ 30%）：仅影响自动推算，手填度数优先不被覆盖。 */
+    fun lossRate(): Double =
+        CredentialManager.get("charge_loss_rate", DEFAULT_LOSS_RATE.toString()).toDoubleOrNull()
+            ?.takeIf { it >= 0.0 && it <= 0.30 } ?: DEFAULT_LOSS_RATE
+
+    fun setLossRate(v: Double) {
+        if (v >= 0.0 && v <= 0.30) CredentialManager.put("charge_loss_rate", v.toString())
+    }
+
+    /** 起止 SOC 与充电度数互相推算的结果；auto* 标记该值是否由推算自动补齐。 */
+    data class EnergyInfer(
+        val startSoc: Double?,
+        val endSoc: Double?,
+        val kwh: Double?,
+        val autoKwh: Boolean = false,
+        val autoStartSoc: Boolean = false,
+        val autoEndSoc: Boolean = false
+    )
+
+    /**
+     * 按电池容量与损耗补偿在起止 SOC 与桩端充电度数之间互相推算，补齐空缺项（手填优先）：
+     * 两 SOC 齐且度数空 → 算桩端度数（净电量 ÷ 效率）；度数 + 一个 SOC → 算另一个 SOC（桩端 × 效率）；
+     * 仅度数 → 结束 SOC 默认 100，再算开始 SOC。
+     */
+    fun inferEnergy(
+        startSoc: Double?, endSoc: Double?, kwh: Double?,
+        autoKwh: Boolean = false, autoStartSoc: Boolean = false, autoEndSoc: Boolean = false,
+        capacity: Double = capacityKwh(), lossRate: Double = lossRate()
+    ): EnergyInfer {
+        fun clampSoc(v: Double): Double = Math.round(v.coerceIn(0.0, 100.0)).toDouble()
+        val eff = (1.0 - lossRate).coerceIn(0.5, 1.0)
+        var s = startSoc?.takeIf { it in 0.0..100.0 }
+        var e = endSoc?.takeIf { it in 0.0..100.0 }
+        var k = kwh?.takeIf { it > 0.0 }
+        var aK = autoKwh
+        var aS = autoStartSoc
+        var aE = autoEndSoc
+        if (k == null && s != null && e != null && e >= s) {
+            k = Math.round((e - s) / 100.0 * capacity / eff * 100) / 100.0
+            aK = true
+        }
+        if (k != null) {
+            val deltaSoc = k * eff / capacity * 100.0
+            if (s == null) {
+                s = clampSoc(if (e != null) e - deltaSoc else 100.0 - deltaSoc)
+                aS = true
+            }
+            if (e == null) {
+                e = clampSoc(s + deltaSoc)
+                aE = true
+            }
+        }
+        return EnergyInfer(s, e, k, aK, aS, aE)
     }
 
     fun saveLastSnapshot(d: JSONObject) {
@@ -385,7 +442,8 @@ object ChargeStore {
 
     /** 手动新增或编辑整条记录；id>0 更新，id=0 插入；随后重算行驶里程。 */
     fun upsert(r: Row): Long {
-        val v = valuesOf(r)
+        val energy = inferEnergy(r.startSoc, r.endSoc, r.kwh)
+        val v = valuesOf(r.copy(startSoc = energy.startSoc, endSoc = energy.endSoc, kwh = energy.kwh))
         val out = if (r.id > 0L) {
             db().update("charges", v, "_id=?", arrayOf(r.id.toString()))
             r.id
@@ -516,7 +574,7 @@ object ChargeStore {
         val rows = list()
         if (rows.isEmpty()) return "暂无充电记录。\n开启通知使用权后，官方比亚迪 App 弹充电通知时会自动采样并记录。"
         val f = fmt("yyyy-MM-dd HH:mm")
-        val sb = StringBuilder("── 充电记录（共 ${rows.size} 条，容量 $capacity kWh）──\n")
+        val sb = StringBuilder("── 充电记录（共 ${rows.size} 条，容量 $capacity kWh，损耗补偿 ${(lossRate() * 100).toInt()}%）──\n")
         rows.forEachIndexed { i, r ->
             sb.append("${i + 1}. ").append(f.format(Date(r.startMs))).append(" → ")
                 .append(r.endMs?.let { f.format(Date(it)) } ?: "充电中…").append('\n')

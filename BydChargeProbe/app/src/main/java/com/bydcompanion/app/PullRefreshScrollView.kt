@@ -29,6 +29,42 @@ class PullRefreshScrollView @JvmOverloads constructor(
     var onPullRefresh: (() -> Unit)? = null
     /** 设置页只需按钮操作，关闭下拉手势。 */
     var pullEnabled = true
+    /** 行程页到底部时加载下一页。 */
+    var onLoadMore: (() -> Unit)? = null
+    var loadMoreEnabled = false
+
+    private var loadMoreArmed = true
+    private var loadMorePosted = false
+
+    /** 一批数据追加完成后重新武装触底监听，允许继续上拉加载下一批。 */
+    fun notifyLoadMoreReady() {
+        loadMoreArmed = true
+        loadMorePosted = false
+        if (loadMoreEnabled) checkLoadMore()
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        checkLoadMore()
+    }
+
+    private fun checkLoadMore() {
+        if (!loadMoreEnabled || onLoadMore == null || !loadMoreArmed || loadMorePosted) return
+        val child = getChildAt(0) ?: return
+        val maxScroll = (child.bottom - height).coerceAtLeast(0)
+        val edge = (32f * context.resources.displayMetrics.density).toInt()
+        // 距底部 32dp 内触发；内容不足一屏时立即补下一批，避免无法上拉
+        if (scrollY >= maxScroll - edge || maxScroll <= 0) {
+            loadMorePosted = true
+            post {
+                loadMorePosted = false
+                if (loadMoreEnabled && loadMoreArmed) {
+                    loadMoreArmed = false
+                    onLoadMore?.invoke()
+                }
+            }
+        }
+    }
 
     private val accent = Color.rgb(0, 122, 255)
     private val touchSlop = 10f * context.resources.displayMetrics.density
