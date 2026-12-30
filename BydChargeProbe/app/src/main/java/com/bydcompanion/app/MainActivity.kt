@@ -3170,8 +3170,8 @@ class MainActivity : Activity() {
             .apply { setPadding(0, 8.dp, 0, 6.dp) })
         cj.addView(label(
             "在坚果云网页版「安全选项 → 第三方应用管理」生成应用密码。配置后：打开 App 或回前台自动刷新车况并与坚果云比对合并，" +
-                "其他页面下拉只同步本页相关内容；充电记录有增删改时自动上传备份，无改动不上传；手动「覆盖云端」以本地为准直接覆盖、不合并；" +
-                "历史行程以车机为准，手机仅下载查看。",
+                "其他页面下拉只同步本页相关内容；充电、加油记录有增删改时各自自动上传备份，无改动不上传；手动「覆盖云端」以本地为准直接覆盖、不合并；" +
+                "历史行程以车机为准，手机仅下载查看。三条云端路径均可在「修改配置」中分别指定。",
             12f, SUB
         ).apply { setPadding(0, 0, 0, 10.dp) })
         val jr1 = row()
@@ -3605,13 +3605,24 @@ class MainActivity : Activity() {
         render()
     }
 
+    /** 限制内容最大高度的 ScrollView，避免长表单把弹窗底部按钮顶出屏幕。 */
+    private class BoundedScrollView(ctx: Context, private val maxPx: Int) : ScrollView(ctx) {
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            super.onMeasure(widthSpec, android.view.View.MeasureSpec.makeMeasureSpec(maxPx, android.view.View.MeasureSpec.AT_MOST))
+        }
+    }
+
     private fun showJianguoyunConfig() {
         val cfg = JianguoyunConfig.get()
+        val scroller = BoundedScrollView(this, (resources.displayMetrics.heightPixels * 0.56).toInt()).apply {
+            isScrollContainer = true
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, 4.dp)
         }
-        fun field(hint: String, value: String, password: Boolean = false): EditText =
+        scroller.addView(box)
+        fun edit(hint: String, value: String, password: Boolean = false): EditText =
             EditText(this).apply {
                 setHint(hint)
                 setText(value)
@@ -3623,29 +3634,54 @@ class MainActivity : Activity() {
                 else InputType.TYPE_CLASS_TEXT
                 setPadding(10.dp, 8.dp, 10.dp, 8.dp)
                 background = round(SOFT, 10f)
-                box.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        fun field(hint: String, value: String, password: Boolean = false): EditText =
+            edit(hint, value, password).also {
+                box.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = 8.dp })
             }
+        fun pathField(title: String, value: String, desc: String): EditText {
+            box.addView(label(title, 13f, TEXT, bold = true).apply { setPadding(0, 10.dp, 0, 0) })
+            val et = edit(title, value)
+            box.addView(et, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = 4.dp })
+            box.addView(label(desc, 11.5f, SUB).apply { setPadding(0, 4.dp, 0, 0) })
+            return et
+        }
         val serverEt = field("服务器地址（默认坚果云）", cfg.server)
         val accountEt = field("坚果云账号（邮箱）", cfg.account)
         val passEt = field("应用密码", cfg.password, password = true)
-        val pathEt = field("保存路径", cfg.remotePath)
+        val chargePathEt = pathField(
+            "充电记录路径", cfg.remotePath,
+            "存充电起止时间、电量百分比、充电度数与电费 / 服务费；官方通知自动记账和手动补录都写这里。"
+        )
+        val fuelPathEt = pathField(
+            "加油记录路径", cfg.fuelPath,
+            "存加油时间、金额、升数、单价、油量百分比与里程；仅手动记账，与充电分开统计。"
+        )
+        val tripsPathEt = pathField(
+            "车机行程路径", cfg.tripsPath,
+            "存车机上传的行驶里程与能耗；手机端只读下载查看，需与车机端「保存位置」保持一致。"
+        )
         box.addView(label(
-            "应用密码在坚果云网页版「安全选项 → 第三方应用管理」中生成，不是登录密码；只保存在本机。",
+            "应用密码在坚果云网页版「安全选项 → 第三方应用管理」中生成，不是登录密码；只保存在本机。" +
+                "三条路径可分别修改，留空恢复默认。",
             11.5f, SUB
         ).apply { setPadding(0, 10.dp, 0, 4.dp) })
 
         styledDialog(
             eyebrow = "坚果云同步",
             title = "坚果云 WebDAV 配置",
-            content = box,
+            content = scroller,
             primary = "保存"
         ) {
             JianguoyunConfig.save(
                 serverEt.text.toString(),
                 accountEt.text.toString(),
                 passEt.text.toString(),
-                pathEt.text.toString()
+                chargePathEt.text.toString(),
+                fuelPathEt.text.toString(),
+                tripsPathEt.text.toString()
             )
             Toast.makeText(this, "坚果云配置已保存", Toast.LENGTH_SHORT).show()
             render()

@@ -9,7 +9,7 @@ import android.content.Context
  */
 object CarTripSync {
 
-    const val CAR_TRIPS_PATH = "BydCompanion/car_trips.json"
+    const val CAR_TRIPS_PATH = JianguoyunConfig.DEFAULT_TRIPS_PATH
 
     data class Outcome(val message: String, val count: Int, val ok: Boolean)
 
@@ -18,9 +18,10 @@ object CarTripSync {
         if (!cfg.isReady) {
             return Outcome("尚未配置坚果云，配置后可下载车机行程", 0, false)
         }
-        val cloudText = runCatching { JianguoyunSync.download(cfg, CAR_TRIPS_PATH) }.getOrNull()
+        val tripsPath = cfg.tripsPath.trim().ifEmpty { CAR_TRIPS_PATH }
+        val cloudText = runCatching { JianguoyunSync.download(cfg, tripsPath) }.getOrNull()
         if (cloudText == null) {
-            return Outcome("云端暂无车机行程备份（$CAR_TRIPS_PATH），或本次下载失败", 0, false)
+            return Outcome("云端暂无车机行程备份（$tripsPath），或本次下载失败", 0, false)
         }
         val n = CarTripStore.replace(cloudText)
         return Outcome("已从坚果云载入 $n 条车机行程", n, true)
