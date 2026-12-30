@@ -253,6 +253,12 @@ class MainActivity : Activity() {
     private var chargeVisibleCount = 20
     private var chargeLoadingMore = false
     private var chargeMoreHint: TextView? = null
+    private var recordMode = 0 // 0 充电记录 / 1 加油记录
+    private val fuelPageSize = 20
+    private var fuelVisibleCount = 20
+    private var fuelLoadingMore = false
+    private var fuelMoreHint: TextView? = null
+    private val expandedFuelIds = mutableSetOf<Long>()
     private var tripRows: MutableList<CarTripStore.Trip> = ArrayList()
     private var tripMsg = ""
     private var tripFilter = 0 // 0 全部 / 1 0耗电0公里 / 2 有电耗 / 3 有里程
@@ -284,6 +290,7 @@ class MainActivity : Activity() {
         CredentialManager.init(this)
         JianguoyunConfig.init(this)
         CarTripStore.init(this)
+        FuelStore.init(this)
         ChargeEngine.init(this)
         ChargeAutoSync.init(this)
         ChargePollService.ensureRunning(this)
@@ -749,6 +756,27 @@ class MainActivity : Activity() {
     // ────────────────────────── ① 充电记录 ──────────────────────────
 
     private fun renderRecords() {
+        val modeBar = row().apply { setPadding(0, 0, 0, 10.dp) }
+        for ((id, title) in arrayOf(0 to "充电记录", 1 to "加油记录")) {
+            val on = recordMode == id
+            modeBar.addView(label(title, 12.5f, if (on) Color.WHITE else ACCENT, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(10.dp, 8.dp, 10.dp, 8.dp)
+                background = round(if (on) ACCENT else TINT, 9f)
+                setOnClickListener {
+                    if (recordMode != id) {
+                        recordMode = id
+                        searchKey = ""
+                        chargeVisibleCount = chargePageSize
+                        fuelVisibleCount = fuelPageSize
+                        scrollView?.scrollTo(0, 0)
+                        render()
+                    }
+                }
+            }, lpWeight(1f).apply { rightMargin = if (id == 0) 8.dp else 0 })
+        }
+        page.addView(modeBar)
+
         val json = briefJson ?: ChargeStore.lastSnapshot()
         val snap = ChargeStore.parseSnap(json ?: JSONObject())
         val active = runCatching { ChargeStore.active() }.getOrNull()
@@ -756,71 +784,112 @@ class MainActivity : Activity() {
         val sum = runCatching { ChargeStore.summary(rows) }
             .getOrDefault(ChargeStore.Summary(0, 0.0, 0.0, 0.0, false))
 
-        val c = card()
-        val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        val state = when {
-            !WatchCloud.hasSession() -> "待授权"
-            active != null || snap.chargeState == 1 -> "充电中"
-            else -> "未充电"
-        }
-        top.addView(label(if (state == "充电中") "● 充电中" else "○ $state", 13f,
-            if (state == "充电中") GREEN else SUB, bold = true), lpWeight(1f))
-        top.addView(label("下拉刷新", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
-        c.addView(top)
+        if (recordMode == 0) {
+            val c = card()
+            val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            val state = when {
+                !WatchCloud.hasSession() -> "待授权"
+                active != null || snap.chargeState == 1 -> "充电中"
+                else -> "未充电"
+            }
+            top.addView(label(if (state == "充电中") "● 充电中" else "○ $state", 13f,
+                if (state == "充电中") GREEN else SUB, bold = true), lpWeight(1f))
+            top.addView(label("下拉刷新", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
+            c.addView(top)
 
-        val hero = row().apply { gravity = Gravity.BOTTOM; setPadding(0, 12.dp, 0, 12.dp) }
-        hero.addView(label(if (snap.soc == null) "--" else "${snap.soc.toInt()}%", 44f, TEXT, bold = true), lpWrap())
-        val right = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            setPadding(12.dp, 0, 0, 5.dp)
-        }
-        right.addView(label("总里程 ${fmtKm(snap.totalOdo)} km", 12.5f, SUB))
-        right.addView(label("EV ${fmtKm(snap.evOdo)} km", 12.5f, SUB))
-        right.addView(label("HEV ${fmtKm(snap.hevOdo)} km", 12.5f, SUB))
-        hero.addView(right, lpWeight(1f))
-        c.addView(hero)
-        c.addView(divider())
+            val hero = row().apply { gravity = Gravity.BOTTOM; setPadding(0, 12.dp, 0, 12.dp) }
+            hero.addView(label(if (snap.soc == null) "--" else "${snap.soc.toInt()}%", 44f, TEXT, bold = true), lpWrap())
+            val right = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+                setPadding(12.dp, 0, 0, 5.dp)
+            }
+            right.addView(label("总里程 ${fmtKm(snap.totalOdo)} km", 12.5f, SUB))
+            right.addView(label("EV ${fmtKm(snap.evOdo)} km", 12.5f, SUB))
+            right.addView(label("HEV ${fmtKm(snap.hevOdo)} km", 12.5f, SUB))
+            hero.addView(right, lpWeight(1f))
+            c.addView(hero)
+            c.addView(divider())
 
-        val info = row()
-        info.addView(kvCol("充电功率",
-            if (snap.power == null) "--" else "${snap.power} kW", 15f), lpWeight(1f))
-        info.addView(kvCol("云端时间", cloudTimeText(json), 13f), lpWeight(1.2f))
-        c.addView(info)
+            val info = row()
+            info.addView(kvCol("充电功率",
+                if (snap.power == null) "--" else "${snap.power} kW", 15f), lpWeight(1f))
+            info.addView(kvCol("云端时间", cloudTimeText(json), 13f), lpWeight(1.2f))
+            c.addView(info)
 
-        val hint = when {
-            !WatchCloud.hasSession() -> "未扫码授权：充电通知仍自动记账（里程留空）；扫码可补齐云端车况"
-            WatchCloud.isLoginLost() -> "云端登录已失效，请到「车辆」重新扫码"
-            !ChargeEngine.autoEnabled() -> "自动记录已关闭，可在「设置」开启；手动增删改照常可用"
-            !ChargeNotifyListener.isEnabled(this) -> "开启通知使用权后自动记账；也可点「新增记录」手动补录"
-            snap.soc == null -> "下拉页面读取实时电量、充电状态与里程"
-            else -> "通知监听已开启 · 官方充电提醒到达即自动记账"
-        }
-        val hintRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
-        hintRow.addView(label(hint, 11.5f, if (WatchCloud.isLoginLost()) RED else SUB), lpWeight(1f))
-        if (!WatchCloud.hasSession() || !ChargeNotifyListener.isEnabled(this) ||
-            WatchCloud.isLoginLost() || !ChargeEngine.autoEnabled()
-        ) {
-            val needQr = !WatchCloud.hasSession() || WatchCloud.isLoginLost()
-            hintRow.addView(ghost(if (needQr) "去扫码" else "去设置") {
-                if (needQr) startQr()
-                else {
-                    tab = TAB_SETTINGS
-                    render()
-                }
-            }, lpWrap().apply { leftMargin = 8.dp })
-        }
-        c.addView(hintRow)
-        page.addView(c)
+            val hint = when {
+                !WatchCloud.hasSession() -> "未扫码授权：充电通知仍自动记账（里程留空）；扫码可补齐云端车况"
+                WatchCloud.isLoginLost() -> "云端登录已失效，请到「车辆」重新扫码"
+                !ChargeEngine.autoEnabled() -> "自动记录已关闭，可在「设置」开启；手动增删改照常可用"
+                !ChargeNotifyListener.isEnabled(this) -> "开启通知使用权后自动记账；也可点「新增记录」手动补录"
+                snap.soc == null -> "下拉页面读取实时电量、充电状态与里程"
+                else -> "通知监听已开启 · 官方充电提醒到达即自动记账"
+            }
+            val hintRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
+            hintRow.addView(label(hint, 11.5f, if (WatchCloud.isLoginLost()) RED else SUB), lpWeight(1f))
+            if (!WatchCloud.hasSession() || !ChargeNotifyListener.isEnabled(this) ||
+                WatchCloud.isLoginLost() || !ChargeEngine.autoEnabled()
+            ) {
+                val needQr = !WatchCloud.hasSession() || WatchCloud.isLoginLost()
+                hintRow.addView(ghost(if (needQr) "去扫码" else "去设置") {
+                    if (needQr) startQr()
+                    else {
+                        tab = TAB_SETTINGS
+                        render()
+                    }
+                }, lpWrap().apply { leftMargin = 8.dp })
+            }
+            c.addView(hintRow)
+            page.addView(c)
+        } else {
+            val oil = num(json, "oilPercent")?.takeIf { it in 0.0..100.0 }
+            val c = card()
+            val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            top.addView(label("● 加油记录", 13f, ACCENT, bold = true), lpWeight(1f))
+            top.addView(label("下拉刷新", 11f, SUB).apply { gravity = Gravity.END }, lpWrap())
+            c.addView(top)
 
-        // 汇总（全部记录）
+            val hero = row().apply { gravity = Gravity.BOTTOM; setPadding(0, 12.dp, 0, 12.dp) }
+            hero.addView(label(if (oil == null) "--" else "${fmtNum(oil)}%", 44f, TEXT, bold = true), lpWrap())
+            val right = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+                setPadding(12.dp, 0, 0, 5.dp)
+            }
+            right.addView(label("总里程 ${fmtKm(snap.totalOdo)} km", 12.5f, SUB))
+            right.addView(label("EV ${fmtKm(snap.evOdo)} km", 12.5f, SUB))
+            right.addView(label("HEV ${fmtKm(snap.hevOdo)} km", 12.5f, SUB))
+            hero.addView(right, lpWeight(1f))
+            c.addView(hero)
+            c.addView(divider())
+
+            val info = row()
+            info.addView(kvCol("油箱油量", if (oil == null) "--" else "${fmtNum(oil)}%", 15f), lpWeight(1f))
+            info.addView(kvCol("燃油续航", fmtKm(num(json, "oilEndurance")), 15f), lpWeight(1f))
+            info.addView(kvCol("云端时间", cloudTimeText(json), 13f), lpWeight(1.2f))
+            c.addView(info)
+            c.addView(label("加油记录手动补录；金额 / 升数 / 单价填任意两项即可自动算第三项。",
+                11.5f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
+            page.addView(c)
+        }
+
+        // 汇总（按当前分段）
         val sc = card()
-        sc.addView(label("累计汇总", 12f, SUB, bold = true))
+        sc.addView(label(if (recordMode == 0) "充电累计汇总" else "加油累计汇总", 12f, SUB, bold = true))
         val sRow = row().apply { setPadding(0, 10.dp, 0, 0) }
-        sRow.addView(kvCol("累计次数", "${sum.count} 次", 15f), lpWeight(0.8f))
-        sRow.addView(kvCol("累计电量", String.format("%.1f 度", sum.totalKwh), 15f), lpWeight(1f))
-        sRow.addView(kvCol("累计费用", if (sum.totalFee > 0) money(sum.totalFee) else "—", 15f), lpWeight(1f))
-        sRow.addView(kvCol("累计时长", String.format("%.1f 小时", sum.totalMinutes / 60.0), 15f), lpWeight(1f))
+        if (recordMode == 0) {
+            sRow.addView(kvCol("累计次数", "${sum.count} 次", 15f), lpWeight(0.8f))
+            sRow.addView(kvCol("累计电量", String.format("%.1f 度", sum.totalKwh), 15f), lpWeight(1f))
+            sRow.addView(kvCol("累计费用", if (sum.totalFee > 0) money(sum.totalFee) else "—", 15f), lpWeight(1f))
+            sRow.addView(kvCol("累计时长", String.format("%.1f 小时", sum.totalMinutes / 60.0), 15f), lpWeight(1f))
+        } else {
+            val fsum = runCatching { FuelStore.summary() }.getOrDefault(FuelStore.Summary(0, 0.0, 0.0))
+            val avg = if (fsum.totalLiters > 0) fsum.totalFee / fsum.totalLiters else 0.0
+            sRow.addView(kvCol("累计次数", "${fsum.count} 次", 15f), lpWeight(0.8f))
+            sRow.addView(kvCol("累计油量", String.format("%.1f L", fsum.totalLiters), 15f), lpWeight(1f))
+            sRow.addView(kvCol("累计油费", if (fsum.totalFee > 0) money(fsum.totalFee) else "—", 15f), lpWeight(1f))
+            sRow.addView(kvCol("平均油价", if (avg > 0) String.format("%.2f 元/L", avg) else "—", 14f), lpWeight(1f))
+        }
         sc.addView(sRow)
         page.addView(sc)
 
@@ -828,7 +897,7 @@ class MainActivity : Activity() {
         val q = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(2.dp, 0, 2.dp, 10.dp) }
         val search = EditText(this).apply {
             setText(searchKey)
-            setHint("搜索场所 / 备注 / 日期 / 费用")
+            setHint(if (recordMode == 0) "搜索场所 / 备注 / 日期 / 费用" else "搜索油站 / 标号 / 备注 / 金额")
             textSize = 13.5f
             setTextColor(TEXT)
             setHintTextColor(SUB)
@@ -840,13 +909,15 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: Editable?) {
                     searchKey = s?.toString().orEmpty()
                     chargeVisibleCount = chargePageSize
+                    fuelVisibleCount = fuelPageSize
                     renderRecordList()
                 }
             })
         }
         q.addView(search, lpWeight(1f).apply { rightMargin = 8.dp })
-        q.addView(action("＋ 新增记录", true, true) {
-            showRecordEditor(null) { render() }
+        q.addView(action(if (recordMode == 0) "＋ 新增记录" else "＋ 新增加油", true, true) {
+            if (recordMode == 0) showRecordEditor(null) { render() }
+            else showFuelEditor(null) { render() }
         }, lpWrap())
         page.addView(q)
 
@@ -855,13 +926,19 @@ class MainActivity : Activity() {
         renderRecordList()
     }
 
-    /** 触底分发：历史行程页与充电记录页共用同一套 20 条分页机制。 */
+    /** 触底分发：历史行程页与充电 / 加油列表共用同一套 20 条分页机制。 */
     private fun onListLoadMore() {
         if (tab == TAB_TRIPS) onTripLoadMore()
-        else if (tab == TAB_RECORDS) onChargeLoadMore()
+        else if (tab == TAB_RECORDS) {
+            if (recordMode == 0) onChargeLoadMore() else onFuelLoadMore()
+        }
     }
 
     private fun renderRecordList() {
+        if (recordMode == 1) renderFuelList() else renderChargeList()
+    }
+
+    private fun renderChargeList() {
         val box = recordsBox ?: return
         box.removeAllViews()
         chargeMoreHint = null
@@ -929,6 +1006,77 @@ class MainActivity : Activity() {
         chargeVisibleCount = to
         chargeLoadingMore = false
         updateChargeMoreHint(total, to)
+        scrollView?.notifyLoadMoreReady()
+    }
+
+    private fun renderFuelList() {
+        val box = recordsBox ?: return
+        box.removeAllViews()
+        fuelMoreHint = null
+        val rows = runCatching { FuelStore.list(keyword = searchKey) }.getOrDefault(emptyList())
+        if (rows.isEmpty()) {
+            scrollView?.loadMoreEnabled = false
+            box.addView(card().apply {
+                addView(label(if (searchKey.isEmpty()) "暂无加油记录" else "没有匹配的记录", 15f, TEXT, bold = true))
+                addView(label(
+                    if (searchKey.isEmpty())
+                        "点「＋ 新增加油」补录油站、金额与升数；填任意两项即可自动算第三项。"
+                    else "换个关键词试试，或清空搜索框。",
+                    12f, SUB
+                ).apply { setPadding(0, 6.dp, 0, 0) })
+            })
+            return
+        }
+        val total = rows.size
+        val count = minOf(fuelVisibleCount.coerceAtLeast(fuelPageSize), total)
+        fuelVisibleCount = count
+        for (i in 0 until count) box.addView(buildFuelCard(rows[i]))
+        fuelMoreHint = label("", 12f, if (count < total) ACCENT else SUB, bold = count < total).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 12.dp, 0, 8.dp)
+        }
+        box.addView(fuelMoreHint)
+        updateFuelMoreHint(total, count)
+        scrollView?.notifyLoadMoreReady()
+    }
+
+    private fun updateFuelMoreHint(total: Int, count: Int) {
+        fuelMoreHint?.apply {
+            text = if (count < total) "上拉加载更多（还有 ${total - count} 条）" else "已显示全部 $total 条加油记录"
+            setTextColor(if (count < total) ACCENT else SUB)
+            setOnClickListener { onFuelLoadMore() }
+        }
+        scrollView?.loadMoreEnabled = (count < total)
+    }
+
+    /** 触底后增量追加下一批 20 条加油记录，不重建整页，避免滚动位置跳动。 */
+    private fun onFuelLoadMore() {
+        if (tab != TAB_RECORDS || recordMode != 1 || fuelLoadingMore) return
+        val rows = runCatching { FuelStore.list(keyword = searchKey) }.getOrDefault(emptyList())
+        val total = rows.size
+        if (fuelVisibleCount >= total) {
+            scrollView?.notifyLoadMoreReady()
+            return
+        }
+        val from = minOf(fuelVisibleCount, total)
+        val to = minOf(from + fuelPageSize, total)
+        fuelLoadingMore = true
+        fuelMoreHint?.text = "正在加载更多…"
+        val box = recordsBox
+        val hint = fuelMoreHint
+        if (box != null) {
+            var insertAt = hint?.let { box.indexOfChild(it) } ?: -1
+            for (i in from until to) {
+                val v = buildFuelCard(rows[i])
+                if (insertAt >= 0) {
+                    box.addView(v, insertAt)
+                    insertAt++
+                } else box.addView(v)
+            }
+        }
+        fuelVisibleCount = to
+        fuelLoadingMore = false
+        updateFuelMoreHint(total, to)
         scrollView?.notifyLoadMoreReady()
     }
 
@@ -1068,6 +1216,335 @@ class MainActivity : Activity() {
     }
 
     /** 新增 / 编辑共用表单：自动填入的值可改，空缺的手动补；每个字段可选预设或手输。 */
+    private fun buildFuelCard(r: FuelStore.Row): View {
+        val rc = card()
+        val fDay = ChargeStore.fmt("MM月dd日 EEE")
+        val fFull = ChargeStore.fmt("MM-dd HH:mm")
+
+        val h = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        h.addView(label(fDay.format(Date(r.startMs)), 14f, TEXT, bold = true), lpWeight(1f))
+        if (r.grade.isNotEmpty()) {
+            h.addView(label(r.grade, 11.5f, ACCENT, bold = true), lpWrap().apply { rightMargin = 8.dp })
+        }
+        h.addView(ghost("编辑") { showFuelEditor(r) { render() } }, lpWrap().apply { rightMargin = 2.dp })
+        h.addView(ghost("删除", RED) { confirmDeleteFuel(r) }, lpWrap())
+        rc.addView(h)
+
+        val tLine = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 7.dp, 0, 0) }
+        tLine.addView(label(
+            fFull.format(Date(r.startMs)) + (if (r.src.isNotEmpty()) "  ·  ${r.src}" else ""),
+            12.5f, SUB
+        ), lpWeight(1f))
+        rc.addView(tLine)
+
+        // 费用主视觉：总金额突出，下方单价，右侧加油量
+        val feeMain = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 12.dp, 0, 0) }
+        val feeCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        feeCol.addView(label("加油总费用", 11f, SUB))
+        feeCol.addView(label(money(r.totalFeeValue()), 24f, ACCENT, bold = true)
+            .apply { setPadding(0, 2.dp, 0, 0) })
+        val avg = r.priceValue()
+        feeCol.addView(label(if (avg == null) "单价 —" else "单价 ${String.format("%.2f", avg)} 元/L", 12f, SUB)
+            .apply { setPadding(0, 3.dp, 0, 0) })
+        val literCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+        literCol.addView(label("加油量", 11f, SUB))
+        literCol.addView(label(
+            r.litersValue()?.let { (if (r.litersEstimated) "约 " else "") + String.format("%.2f", it) + " L" } ?: "—",
+            16.5f, ACCENT, bold = true
+        ).apply { setPadding(0, 3.dp, 0, 0) })
+        feeMain.addView(feeCol, lpWeight(1f))
+        feeMain.addView(literCol, lpWrap().apply { leftMargin = 8.dp })
+        rc.addView(feeMain)
+
+        val placeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(SOFT, 10f)
+            setPadding(12.dp, 10.dp, 12.dp, 11.dp)
+        }
+        placeBox.addView(label("加油站", 11f, SUB, bold = true))
+        placeBox.addView(label(r.place.ifEmpty { "未填写" }, 14f,
+            if (r.place.isEmpty()) SUB else TEXT, bold = r.place.isNotEmpty())
+            .apply { setPadding(0, 4.dp, 0, 0) })
+        placeBox.layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = 12.dp }
+        rc.addView(placeBox)
+
+        // 详情区：默认收起，点击「展开详情」查看全部
+        val detailBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        detailBox.addView(divider().apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1.dp).apply { topMargin = 4.dp; bottomMargin = 10.dp }
+        })
+        detailBox.addView(label("加油前后油量", 11.5f, SUB, bold = true))
+        detailBox.addView(label(
+            (r.startOilPct?.let { "${fmtNum(it)}%" } ?: "—") + " → " + (r.endOilPct?.let { "${fmtNum(it)}%" } ?: "—"),
+            15f, SUB, bold = true
+        ).apply { setPadding(0, 4.dp, 0, 0) })
+
+        detailBox.addView(label("加油时里程（km）", 11.5f, SUB, bold = true)
+            .apply { setPadding(0, 12.dp, 0, 2.dp) })
+        val m = row().apply { setPadding(0, 6.dp, 0, 0) }
+        m.addView(kvCol("总公里数", odoKm(r.startOdo), 13f), lpWeight(1f).apply { rightMargin = 8.dp })
+        m.addView(kvCol("EV公里数", odoKm(r.startEvOdo), 13f), lpWeight(1f).apply { rightMargin = 8.dp })
+        m.addView(kvCol("HEV公里数", odoKm(r.startHevOdo), 13f), lpWeight(1f))
+        detailBox.addView(m)
+
+        detailBox.addView(label("距上次加油期间行驶（km）", 11.5f, ACCENT, bold = true)
+            .apply { setPadding(0, 12.dp, 0, 2.dp) })
+        val run = row()
+        run.addView(kvCol("总行驶", runKm(r.runTotal), 13.5f, ACCENT), lpWeight(1f).apply { rightMargin = 8.dp })
+        run.addView(kvCol("EV行驶", runKm(r.runEv), 13.5f, ACCENT), lpWeight(1f).apply { rightMargin = 8.dp })
+        run.addView(kvCol("HEV行驶", runKm(r.runHev), 13.5f, ACCENT), lpWeight(1f))
+        detailBox.addView(run)
+
+        if (r.note.isNotEmpty()) {
+            detailBox.addView(label("备注：${r.note}", 12f, SUB).apply { setPadding(0, 10.dp, 0, 0) })
+        }
+        val empty = listOf(
+            r.liters, r.totalFee, r.pricePerL, r.startOilPct, r.endOilPct,
+            r.startOdo, r.startEvOdo, r.startHevOdo
+        ).count { it == null } + if (r.place.isEmpty()) 1 else 0
+        if (empty > 0) {
+            detailBox.addView(label("还有 $empty 项空缺 · 点「编辑」补充", 11f, SUB)
+                .apply { setPadding(0, 10.dp, 0, 0) })
+        }
+        val expanded = expandedFuelIds.contains(r.id)
+        detailBox.visibility = if (expanded) View.VISIBLE else View.GONE
+
+        val expandLine = row().apply { gravity = Gravity.CENTER; setPadding(0, 6.dp, 0, 0) }
+        expandLine.addView(ghost(if (expanded) "收起详情  ▴" else "展开详情  ▾") {
+            val open = detailBox.visibility != View.VISIBLE
+            detailBox.visibility = if (open) View.VISIBLE else View.GONE
+            if (open) expandedFuelIds.add(r.id) else expandedFuelIds.remove(r.id)
+            (it as TextView).text = if (open) "收起详情  ▴" else "展开详情  ▾"
+        }, lpWeight(1f))
+        rc.addView(expandLine)
+        rc.addView(detailBox)
+        return rc
+    }
+
+    private fun confirmDeleteFuel(r: FuelStore.Row) {
+        styledDialog(
+            eyebrow = "删除确认",
+            title = "删除加油记录",
+            desc = "删除 ${ChargeStore.fmt("yyyy-MM-dd HH:mm").format(Date(r.startMs))} 的加油记录？删除后不可恢复。",
+            primary = "删除",
+            danger = true
+        ) {
+            FuelStore.delete(r.id)
+            Toast.makeText(this, "已删除", Toast.LENGTH_SHORT).show()
+            render()
+        }
+    }
+
+    private fun showFuelEditor(src: FuelStore.Row?, onDone: () -> Unit) {
+        val r = src ?: FuelStore.Row()
+        val fFull = ChargeStore.fmt("yyyy-MM-dd HH:mm")
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20.dp, 18.dp, 20.dp, 12.dp)
+        }
+        val scroll = ScrollView(this).apply { addView(form) }
+
+        fun section(title: String) {
+            form.addView(label(title, 13f, ACCENT, bold = true).apply { setPadding(0, 12.dp, 0, 4.dp) })
+        }
+        fun input(init: String?, hint: String, numeric: Boolean = false): EditText = EditText(this).apply {
+            setText(init.orEmpty())
+            setHint(hint)
+            textSize = 14f
+            setTextColor(TEXT)
+            setHintTextColor(Color.rgb(170, 170, 175))
+            setPadding(10.dp, 8.dp, 10.dp, 8.dp)
+            background = round(SOFT, 10f)
+            if (numeric) inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        fun withPreset(et: EditText, key: String): View {
+            val line = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            line.addView(et, lpWeight(1f))
+            line.addView(action("预设", false, true) { showPresetPicker(key, et) },
+                lpWrap().apply { leftMargin = 6.dp })
+            return line
+        }
+        fun field(
+            init: String?, hint: String, numeric: Boolean = false,
+            picker: Boolean = false, presetKey: String? = null
+        ): EditText {
+            form.addView(label(hint, 12f, SUB).apply { setPadding(0, 8.dp, 0, 4.dp) })
+            val et = input(init, "空着即为未填写", numeric)
+            when {
+                picker -> {
+                    val line = row().apply { gravity = Gravity.CENTER_VERTICAL }
+                    line.addView(et, lpWeight(1f))
+                    line.addView(action("选时间", false, true) { pickDateTime(et) },
+                        lpWrap().apply { leftMargin = 6.dp })
+                    form.addView(line)
+                }
+                presetKey != null -> form.addView(withPreset(et, presetKey))
+                else -> form.addView(et, LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            return et
+        }
+
+        form.addView(label(if (src == null) "新增加油记录" else "编辑加油记录 #${r.id}", 16f, TEXT, bold = true))
+        form.addView(label(
+            "金额 / 升数 / 单价填任意两项自动算第三项，只填一项按默认油价 ${String.format("%.2f", FuelStore.defaultPrice())} 元/L 推算；手填值始终优先。",
+            11.5f, SUB
+        ).apply { setPadding(0, 4.dp, 0, 0) })
+
+        section("加油时间（北京时间）")
+        val etTime = field(fFull.format(Date(r.startMs)), "加油时间", picker = true)
+
+        section("金额、升数与单价")
+        val etLiters = field(numTxt(r.liters, 2).takeIf { it != "—" }, "加油量 (L)", true,
+            presetKey = PresetManager.FUEL_LITERS)
+        val etFee = field(numTxt(r.totalFee, 2).takeIf { it != "—" }, "加油总费用 (元)", true,
+            presetKey = PresetManager.FUEL_TOTAL_FEE)
+        val etPrice = field(numTxt(r.pricePerL, 2).takeIf { it != "—" }, "油价 (元/L，留空自动计算)", true,
+            presetKey = PresetManager.FUEL_PRICE)
+
+        var autoLiters = r.litersEstimated
+        var autoFee = r.totalFeeValue() == null
+        var autoPrice = r.priceEstimated
+        var syncingFuel = false
+        fun syncFuel(source: EditText, changed: String) {
+            if (syncingFuel) return
+            syncingFuel = true
+            try {
+                var l = numOf(etLiters.text)
+                var f = numOf(etFee.text)
+                var p = numOf(etPrice.text)
+                if (changed == "liters") {
+                    if (autoFee) f = null
+                    if (autoPrice) p = null
+                } else if (changed == "fee") {
+                    if (autoLiters) l = null
+                    if (autoPrice) p = null
+                } else {
+                    if (autoLiters) l = null
+                    if (autoFee) f = null
+                }
+                val res = FuelStore.inferFuel(l, f, p)
+                fun setIfDiff(et: EditText, v: Double?, digits: Int) {
+                    if (et === source) return // 不回写正在输入的字段，避免打断连续输入
+                    val txt = v?.let { numTxt(it, digits) } ?: ""
+                    if (et.text.toString() != txt) et.setText(txt)
+                }
+                setIfDiff(etLiters, res.liters, 2)
+                setIfDiff(etFee, res.totalFee, 2)
+                setIfDiff(etPrice, res.pricePerL, 2)
+                autoLiters = res.autoLiters
+                autoFee = res.autoFee
+                autoPrice = res.autoPrice
+            } finally {
+                syncingFuel = false
+            }
+        }
+        fun watchFuel(et: EditText, changed: String) {
+            et.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (syncingFuel) return
+                    when (changed) {
+                        "liters" -> autoLiters = false
+                        "fee" -> autoFee = false
+                        "price" -> autoPrice = false
+                    }
+                    syncFuel(et, changed)
+                }
+            })
+        }
+        watchFuel(etLiters, "liters")
+        watchFuel(etFee, "fee")
+        watchFuel(etPrice, "price")
+        if (r.totalFee == null && r.liters == null && r.pricePerL == null) {
+            etPrice.setText(numTxt(FuelStore.defaultPrice(), 2))
+        } else {
+            syncFuel(etLiters, "init")
+        }
+
+        section("油量与里程（可选）")
+        val etStartOil = field(numTxt(r.startOilPct, 0).takeIf { it != "—" }, "加油前油量 (%)", true)
+        val etEndOil = field(numTxt(r.endOilPct, 0).takeIf { it != "—" }, "加油后油量 (%)", true)
+        form.addView(label("填本次加油时的表显读数；与上一次加油相比的行驶里程自动算出。",
+            11f, SUB).apply { setPadding(0, 8.dp, 0, 4.dp) })
+        val etOdo = field(numTxt(r.startOdo, 1).takeIf { it != "—" }, "总公里数", true,
+            presetKey = PresetManager.TOTAL_ODO)
+        val etEv = field(numTxt(r.startEvOdo, 1).takeIf { it != "—" }, "EV公里数", true,
+            presetKey = PresetManager.EV_ODO)
+        val etHev = field(numTxt(r.startHevOdo, 1).takeIf { it != "—" }, "HEV公里数", true,
+            presetKey = PresetManager.HEV_ODO)
+        val runPreview = label("", 12.5f, ACCENT, bold = true)
+        fun refreshRun() {
+            val at = parseBeijingTime(etTime.text.toString()) ?: r.startMs
+            val prev = FuelStore.prevOdometer(at, r.id)
+            fun diff(cur: EditText, old: Double?): String {
+                val c = numOf(cur.text)
+                return if (c != null && old != null && c >= old) "+${fmtKm(c - old)} km" else "—"
+            }
+            runPreview.text = if (prev.first == null && prev.second == null && prev.third == null)
+                "上次加油无里程读数，本次将作为后续基准"
+            else
+                "距上次加油行驶：总 ${diff(etOdo, prev.first)} · EV ${diff(etEv, prev.second)} · HEV ${diff(etHev, prev.third)}"
+        }
+        val runWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = refreshRun()
+        }
+        etTime.addTextChangedListener(runWatcher)
+        etOdo.addTextChangedListener(runWatcher)
+        etEv.addTextChangedListener(runWatcher)
+        etHev.addTextChangedListener(runWatcher)
+        refreshRun()
+        form.addView(runPreview.apply { setPadding(0, 8.dp, 0, 0) })
+
+        section("加油站与备注")
+        val etPlace = field(r.place, "加油站（如：中国石化 XX 站）", presetKey = PresetManager.FUEL_PLACE)
+        val etGrade = field(r.grade, "油品标号（如：92# / 95#）", presetKey = PresetManager.FUEL_GRADE)
+        val etNote = field(r.note, "备注（可选）", presetKey = PresetManager.NOTE)
+
+        lateinit var dlg: AlertDialog
+        val btns = row().apply { setPadding(0, 14.dp, 0, 0) }
+        if (src != null) {
+            btns.addView(ghost("删除", RED) {
+                confirmDeleteFuel(r)
+                dlg.dismiss()
+            }, lpWrap().apply { rightMargin = 8.dp })
+        }
+        btns.addView(action("取消", false) { dlg.dismiss() }, lpWeight(1f).apply { rightMargin = 8.dp })
+        btns.addView(action("保存", true) {
+            val at = parseBeijingTime(etTime.text.toString())
+            if (at == null || at <= 0L) {
+                Toast.makeText(this, "请选择有效的加油时间", Toast.LENGTH_SHORT).show()
+                return@action
+            }
+            val inf = FuelStore.inferFuel(numOf(etLiters.text), numOf(etFee.text), numOf(etPrice.text))
+            val out = r.copy(
+                startMs = at,
+                liters = inf.liters,
+                totalFee = inf.totalFee,
+                pricePerL = inf.pricePerL,
+                startOilPct = numOf(etStartOil.text),
+                endOilPct = numOf(etEndOil.text),
+                startOdo = numOf(etOdo.text),
+                startEvOdo = numOf(etEv.text),
+                startHevOdo = numOf(etHev.text),
+                place = etPlace.text.toString().trim(),
+                grade = etGrade.text.toString().trim(),
+                note = etNote.text.toString().trim(),
+                src = r.src.ifEmpty { "手动" }
+            )
+            FuelStore.upsert(out)
+            Toast.makeText(this, if (src == null) "已新增记录" else "已保存修改", Toast.LENGTH_SHORT).show()
+            dlg.dismiss()
+            onDone()
+        }, lpWeight(1f))
+        form.addView(btns)
+
+        dlg = AlertDialog.Builder(this).setView(scroll).setCancelable(true).create().also { it.show() }
+    }
+
     private fun showRecordEditor(src: ChargeStore.Row?, onDone: () -> Unit) {
         val r = src ?: ChargeStore.Row()
         val fFull = ChargeStore.fmt("yyyy-MM-dd HH:mm")
@@ -2598,7 +3075,7 @@ class MainActivity : Activity() {
 
         val c2 = card()
         c2.addView(label("车辆参数", 15f, TEXT, bold = true))
-        c2.addView(label("电池容量用于按充电前后电量差估算桩端度数；损耗补偿折算充电桩/电表与进电池净电量的差（默认 8%，可调 0~30%，不影响手填度数）。",
+        c2.addView(label("电池容量用于按充电前后电量差估算桩端度数；损耗补偿折算充电桩/电表与进电池净电量的差（默认 8%，可调 0~30%，不影响手填度数）。默认油价仅用于加油记录只填一项时的自动推算。",
             12f, SUB).apply { setPadding(0, 6.dp, 0, 10.dp) })
         val cap = row().apply { gravity = Gravity.CENTER_VERTICAL }
         cap.addView(label("容量 (kWh)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
@@ -2646,6 +3123,29 @@ class MainActivity : Activity() {
             }
         }, lpWrap().apply { leftMargin = 8.dp })
         c2.addView(loss)
+
+        val fuelPrice = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 10.dp, 0, 0) }
+        fuelPrice.addView(label("默认油价 (元/L)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
+        val priceEdit = EditText(this).apply {
+            setText(String.format("%.2f", FuelStore.defaultPrice()))
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 14f
+            setTextColor(TEXT)
+            setPadding(10.dp, 6.dp, 10.dp, 6.dp)
+            background = round(SOFT, 10f)
+        }
+        fuelPrice.addView(priceEdit, LinearLayout.LayoutParams(120.dp, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fuelPrice.addView(action("保存", true) {
+            val v = priceEdit.text?.toString()?.toDoubleOrNull()
+            if (v != null && v > 0.1 && v < 50.0) {
+                FuelStore.setDefaultPrice(v)
+                Toast.makeText(this, "已保存默认油价：$v 元/L", Toast.LENGTH_SHORT).show()
+                render()
+            } else {
+                Toast.makeText(this, "请输入 0.1 ~ 50 之间的油价", Toast.LENGTH_SHORT).show()
+            }
+        }, lpWrap().apply { leftMargin = 8.dp })
+        c2.addView(fuelPrice)
         page.addView(c2)
 
         val cp = card()
@@ -2685,14 +3185,12 @@ class MainActivity : Activity() {
         val jr2 = row().apply { setPadding(0, 8.dp, 0, 0) }
         jr2.addView(action("覆盖云端", false, true) {
             webDav("覆盖云端备份", { cfg ->
-                val ret = ChargeAutoSync.uploadManual(cfg)
-                "本地 ${ChargeStore.list(10000).size} 条已覆盖云端（未合并）· $ret"
+                ChargeAutoSync.uploadManual(cfg)
             }) { it }
         }, lpWeight(1f).apply { rightMargin = 8.dp })
         jr2.addView(action("下载合并", false, true) {
             webDav("下载合并云端", { cfg ->
-                val (add, skip) = ChargeStore.mergeFromJson(JSONObject(JianguoyunSync.download(cfg)))
-                "下载合并完成：新增 $add 条，跳过重复 $skip 条"
+                "下载合并完成：" + ChargeAutoSync.downloadMergeAll(cfg)
             })
         }, lpWeight(1f))
         cj.addView(jr2)
@@ -3225,7 +3723,7 @@ class MainActivity : Activity() {
     /** 下拉刷新：按当前页面只同步相关内容，不触发其它页面的网络请求；结果汇总为一条提示。 */
     private fun onPullRefresh() {
         val successBase = when (tab) {
-            TAB_RECORDS -> "已同步车况与充电记录"
+            TAB_RECORDS -> "已同步车况与消费记录"
             TAB_TRIPS -> "历史行程已同步"
             TAB_STATUS -> "车况已更新"
             else -> {
@@ -3237,6 +3735,7 @@ class MainActivity : Activity() {
         when (tab) {
             TAB_RECORDS -> {
                 chargeVisibleCount = chargePageSize
+                fuelVisibleCount = fuelPageSize
                 readBrief(silent = false)
                 ChargeAutoSync.syncOnLaunch()
             }
