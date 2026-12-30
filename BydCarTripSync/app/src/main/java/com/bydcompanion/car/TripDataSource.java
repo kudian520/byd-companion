@@ -23,7 +23,7 @@ import java.util.Set;
 /**
  * 只读车机 BMS 落盘的 energydata 数据库。
  *
- * 路径与扫描口径严格对齐 MAXTRIQ-1.0.0 的 EnergyTripSource：
+ * 路径与扫描口径：
  *  1) 主目录 /storage/emulated/0/energydata（优先最新 .db/.sqlite）
  *  2) DBSCAN /storage/emulated/0（2500ms / 400 条目，跳过隐藏与 11 个媒体/系统目录）
  *  3) /storage/emulated/0/Android/data 下 4 个比亚迪包名（深度 2 / 200 条目）
@@ -47,20 +47,20 @@ public final class TripDataSource {
     private static final String PRIMARY_DIR = "/storage/emulated/0/energydata";
     private static final String ANDROID_DATA = "/storage/emulated/0/Android/data";
 
-    /** MAXTRIQ <clinit> 候选文件名。 */
+    /** 候选数据库文件名。 */
     private static final String[] DB_NAMES = {
             "EC_database.db", "energydata.db", "energy.db",
             "EnergyConsumption.db", "energydata_snapshot.db"
     };
 
-    /** MAXTRIQ <clinit> 跳过的 11 个目录。 */
+    /** 扫描时跳过的 11 个目录。 */
     private static final Set<String> SKIP_DIRS = new HashSet<>(Arrays.asList(
             "android", "dcim", "movies", "music", "pictures",
             "podcasts", "ringtones", "alarms", "notifications",
             "lost.dir", ".thumbnails"
     ));
 
-    /** MAXTRIQ <clinit> 监听的 4 个比亚迪车机包名。 */
+    /** 扫描的 4 个比亚迪车机包名。 */
     private static final String[] WATCHED_PACKAGES = {
             "com.byd.smarttravel", "com.byd.mediacenter",
             "com.byd.automap", "com.byd.naviauto"
@@ -162,7 +162,7 @@ public final class TripDataSource {
         Set<String> seen = new HashSet<>();
         long deadline = System.currentTimeMillis() + SCAN_BUDGET_MS;
 
-        // 1) MAXTRIQ 主目录：/storage/emulated/0/energydata
+        // 1) 主目录：/storage/emulated/0/energydata
         File energy = new File(PRIMARY_DIR);
         if (!energy.exists()) {
             r.diag.append("目录不存在: ").append(PRIMARY_DIR).append('\n');
@@ -338,7 +338,7 @@ public final class TripDataSource {
             }
             diag.append("  表(").append(tables.size()).append("): ").append(tables).append('\n');
 
-            // 严格按 MAXTRIQ 优先 EnergyConsumption，找不到再退回兼容匹配
+            // 优先 EnergyConsumption，找不到再退回兼容匹配
             String best = null;
             for (String t : tables) if ("EnergyConsumption".equalsIgnoreCase(t)) { best = t; break; }
             if (best == null) {
