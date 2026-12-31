@@ -17,6 +17,8 @@ object FuelStore {
     private const val DB_NAME = "byd_fuel_records.db"
     private const val DB_VER = 2
     private const val KEY_DEFAULT_PRICE = "fuel_default_price"
+    private const val KEY_PRICE_AUTO = "fuel_price_auto"
+    private const val KEY_PRICE_AUTO_META = "fuel_price_auto_meta"
     const val DEFAULT_PRICE = 7.50
 
     data class Row(
@@ -114,6 +116,20 @@ object FuelStore {
 
     fun setDefaultPrice(v: Double) {
         if (v > 0.1 && v < 50.0) CredentialManager.put(KEY_DEFAULT_PRICE, v.toString())
+    }
+
+    /** 默认油价是否由 IP 定位自动更新；首次安装默认自动，手动点「保存」后转为手动。 */
+    fun priceAuto(): Boolean = CredentialManager.get(KEY_PRICE_AUTO, "1") != "0"
+
+    fun setPriceAuto(auto: Boolean) {
+        CredentialManager.put(KEY_PRICE_AUTO, if (auto) "1" else "0")
+    }
+
+    /** 最近一次自动获取的描述，如「河北 92# 7.79 元/L（2026-12-25）」。 */
+    fun priceAutoMeta(): String = CredentialManager.get(KEY_PRICE_AUTO_META, "")
+
+    fun setPriceAutoMeta(v: String) {
+        CredentialManager.put(KEY_PRICE_AUTO_META, v)
     }
 
     /**

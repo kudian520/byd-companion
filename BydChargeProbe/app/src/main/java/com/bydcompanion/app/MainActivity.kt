@@ -247,6 +247,8 @@ class MainActivity : Activity() {
     private var diagText = ""
     private var lastRestoreAt = 0L
     private var capacityEdit: EditText? = null
+    private var priceEditView: EditText? = null
+    private var priceStatusView: TextView? = null
     private val expandedChargeIds = mutableSetOf<Long>()
     private var searchKey = ""
     private val chargePageSize = 20
@@ -336,6 +338,7 @@ class MainActivity : Activity() {
         if (savedInstanceState == null) {
             updateQuietChecked = true
             scheduleColdStartUpdateCheck()
+            FuelPriceAuto.refreshIfAuto(this) { r -> applyAutoPriceUi(r) }
             // 紧随其后的 onResume 由防抖跳过，冷启动只同步一轮
             lastForegroundSyncAt = System.currentTimeMillis()
             handler.post {
@@ -343,6 +346,18 @@ class MainActivity : Activity() {
                 maybePromptAuth()
                 syncOnForeground(force = true)
             }
+        }
+    }
+
+    /** 自动油价结果只就地更新输入框与状态文字，不重建整页，避免打断输入。 */
+    private fun applyAutoPriceUi(r: FuelPriceAuto.Result?) {
+        if (!FuelStore.priceAuto()) return
+        if (r != null) {
+            if (priceEditView?.hasFocus() != true)
+                priceEditView?.setText(String.format("%.2f", r.price))
+            priceStatusView?.text = FuelPriceAuto.statusText()
+        } else {
+            priceStatusView?.text = FuelPriceAuto.statusText() + "（获取失败，可点「自动」重试）"
         }
     }
 
@@ -2187,6 +2202,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 按设置的电池容量 / 油箱容积，把行程能耗折算为容量百分比。 */
+    private fun tripPct(value: Double, capacity: Double): String =
+        if (value.isNaN() || value <= 0 || capacity <= 0) "—"
+        else String.format("%.1f", value / capacity * 100) + "%"
+
+    /** 数值与百分比同行并排，不新增列、不折行。 */
+    private fun tripValueCol(k: String, v: String, pct: String): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(k, 11f, SUB))
+            val line = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 3.dp, 0, 0) }
+            line.addView(label(v, 13f, TEXT, bold = true), lpWrap().apply { rightMargin = 4.dp })
+            if (pct != "—") line.addView(label(pct, 10.5f, ACCENT), lpWrap())
+            addView(line)
+        }
+
     private fun buildTripCard(t: CarTripStore.Trip, idx: Int): View = card().apply {
         setOnClickListener { showTripDetail(t) }
         val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
@@ -2195,8 +2226,10 @@ class MainActivity : Activity() {
         addView(top)
         val m = row().apply { setPadding(0, 8.dp, 0, 0) }
         m.addView(kvCol("里程", tripNum(t.distanceKm, 1, " km"), 13.5f, ACCENT), lpWeight(1f))
-        m.addView(kvCol("电耗", tripNum(t.energyKwh, 2, " 度"), 13.5f), lpWeight(1f))
-        m.addView(kvCol("油耗", tripNum(t.fuelL, 2, " L"), 13.5f), lpWeight(1f))
+        m.addView(tripValueCol("电耗", tripNum(t.energyKwh, 2, " 度"),
+            tripPct(t.energyKwh, ChargeStore.capacityKwh())), lpWeight(1f))
+        m.addView(tripValueCol("油耗", tripNum(t.fuelL, 2, " L"),
+            tripPct(t.fuelL, FuelEngine.tankLiters())), lpWeight(1f))
         addView(m)
     }
 
@@ -2284,6 +2317,10 @@ class MainActivity : Activity() {
         if (hours > 0 && km > 0) notes.add("平均速度 ${tripNum(km / hours, 1, " km/h")}")
         if (km > 0 && !t.energyKwh.isNaN() && t.energyKwh > 0)
             notes.add("百公里电耗 ${tripNum(t.energyKwh / km * 100, 1, " 度")}")
+        if (!t.energyKwh.isNaN() && t.energyKwh > 0)
+            notes.add("耗电占电池 ${tripPct(t.energyKwh, ChargeStore.capacityKwh())}（容量 ${String.format("%.2f", ChargeStore.capacityKwh())} kWh）")
+        if (!t.fuelL.isNaN() && t.fuelL > 0)
+            notes.add("油耗占油箱 ${tripPct(t.fuelL, FuelEngine.tankLiters())}（油箱 ${String.format("%.0f", FuelEngine.tankLiters())} L）")
         if (km > 0 && !t.fuelL.isNaN() && t.fuelL > 0)
             notes.add("百公里油耗 ${tripNum(t.fuelL / km * 100, 2, " L")}")
         if (notes.isNotEmpty()) {
@@ -3183,18 +3220,34 @@ class MainActivity : Activity() {
             setPadding(10.dp, 6.dp, 10.dp, 6.dp)
             background = round(SOFT, 10f)
         }
-        fuelPrice.addView(priceEdit, LinearLayout.LayoutParams(120.dp, ViewGroup.LayoutParams.WRAP_CONTENT))
-        fuelPrice.addView(action("保存", true) {
+        priceEditView = priceEdit
+        fuelPrice.addView(priceEdit, LinearLayout.LayoutParams(108.dp, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fuelPrice.addView(action("保存", true, small = true) {
             val v = priceEdit.text?.toString()?.toDoubleOrNull()
             if (v != null && v > 0.1 && v < 50.0) {
                 FuelStore.setDefaultPrice(v)
-                Toast.makeText(this, "已保存默认油价：$v 元/L", Toast.LENGTH_SHORT).show()
+                FuelStore.setPriceAuto(false)
+                Toast.makeText(this, "已保存默认油价：$v 元/L（手动）", Toast.LENGTH_SHORT).show()
                 render()
             } else {
                 Toast.makeText(this, "请输入 0.1 ~ 50 之间的油价", Toast.LENGTH_SHORT).show()
             }
         }, lpWrap().apply { leftMargin = 8.dp })
+        fuelPrice.addView(action("自动", false, small = true) {
+            FuelStore.setPriceAuto(true)
+            priceStatusView?.text = "自动获取中…"
+            FuelPriceAuto.refresh(this) { r ->
+                if (isFinishing || isDestroyed) return@refresh
+                applyAutoPriceUi(r)
+                if (r != null)
+                    Toast.makeText(applicationContext, "已按定位油价更新：${r.meta}", Toast.LENGTH_SHORT).show()
+                else
+                    Toast.makeText(applicationContext, "自动获取失败，保留原油价", Toast.LENGTH_SHORT).show()
+            }
+        }, lpWrap().apply { leftMargin = 8.dp })
         c2.addView(fuelPrice)
+        priceStatusView = label(FuelPriceAuto.statusText(), 11.5f, SUB).apply { setPadding(0, 5.dp, 0, 0) }
+        c2.addView(priceStatusView)
 
         val tank = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 10.dp, 0, 0) }
         tank.addView(label("油箱容积 (L)", 13f, TEXT), lpWrap().apply { rightMargin = 8.dp })
